@@ -100,6 +100,8 @@ class KPCATransformer(Transformer):
         if len(X.shape) == 1:
             X = np.expand_dims(X, axis=0)
 
+        # Mean shift first (same as fit)
+        X -= self.mean
         if self.normalize:
             X /= self.scales
 

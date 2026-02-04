@@ -18,17 +18,20 @@ if __name__ == '__main__':
     EXP_DIR = os.path.join('..', 'data', EXP_NAME + '_' + SYS_NAME)
     
     # Fix the random seed
-    np.random.seed(0)
+    seed = 0
+    np.random.seed(seed)
 
     POLICY_NAME = 'mpc'
     FILTER_SUFFIX = 'no_track'
 
+    # Whether to load or generate the train rollouts
+    LOAD_DATA = True
     # Whether to load (or fit) the modified policy
     LOAD_FILTER = True
     # Whether to load (or generate) the test rollouts
     LOAD_TEST = True
     # Whether to save the resulting policy and figure
-    SAVE = True
+    SAVE = False
 
     verbose = True
 
@@ -51,19 +54,26 @@ if __name__ == '__main__':
     policy = pickle.load(open(os.path.join(EXP_DIR, POLICY_NAME + '_policy.pkl'), 'rb'))    
     # For non-simulation tests, can restore timeouts
     policy.total_timeout = np.inf
+    policy.solver_args = {'ignore_dpp':True, 'verbose':False}
 
     #### Fit the alerter and filter ####
-    rollouts = pickle.load(open(os.path.join(EXP_DIR, 'rollouts.pkl'), 'rb'))
+    if not LOAD_DATA:
+        num_fit = 25
+        rollouts = hp.execute_rollouts_until(num_fit, 'crash', exp_gen, policy, None, verbose, seed=seed)
+    else:
+        rollouts = pickle.load(open(os.path.join(EXP_DIR, 'rollouts.pkl'), 'rb'))
     beta = np.round(rollouts.count_subset('crash') / rollouts.num_runs, 3)
 
-    filter_system = FilteredSCPMPC()
+    Fx = np.hstack([np.vstack([np.eye(3), -np.eye(3)]), np.zeros((6,6))])
+    gx = np.concatenate([bounds[:,1], -bounds[:,0]])
+    filter_system = FilteredSCPMPC(Fx, gx, slack_penalty=100, num_iters=2, prune=False)
 
     if not LOAD_FILTER:
         # Fit the alerter
         cp_alerter.fit(rollouts)
         # Now, fit the filter using the alerter
         # May consider turning prune=True for online runtime improvement
-        filter_system.fit(policy, cp_alerter, epsilon, num_iters=1, prune=False, verbose=True)
+        filter_system.fit(policy, cp_alerter, epsilon, verbose=True)
 
         if SAVE:
             pickle.dump(filter_system, open(os.path.join(EXP_DIR, f'{POLICY_NAME}_{FILTER_SUFFIX}_policy.pkl'), 'wb'))
@@ -89,7 +99,7 @@ if __name__ == '__main__':
 
     #### Visualization ####
     figsize = (4.5,3)
-    view_angles = (55,60)
+    view_angles = (75,60)
 
     # Visualize the test rollouts
     safe_set = filter_rollouts.trajs[0].safe_set
@@ -106,19 +116,24 @@ if __name__ == '__main__':
 
     if SAVE:
         name = f'{FILTER_SUFFIX}'
-        title = 'Naively Constrained Nominal MPC'
+        title = 'Penalized MPC'
         fig = ax.get_figure()
         full_name = os.path.join(output_dir, name)
         fig.suptitle(title)
-        fig.tight_layout()
+        # fig.tight_layout()
 
         fig.savefig(full_name + '.svg')
         fig.savefig(full_name + '.png', dpi=300)
 
     # Can plot below to verify respecting p <= eps constraint
     # In below, there was actually one which starts violating but then improves over time
-    # ax = safe_set.plot(bounds=bounds)
-    # ax.set_title('Filtering System Traj by P-Value')
-    # vis.plot_drone_p_vals(filter_rollouts, cp_alerter, 3, ax=ax, bounds=bounds, alpha=1, vmin=0, vmax=1)
+    ax = safe_set.plot(bounds=bounds)
+    ax.set_title('Filtering System Traj by P-Value')
+    vis.plot_drone_p_vals(filter_rollouts, cp_alerter, 3, ax=ax, bounds=bounds, alpha=1, vmin=0, vmax=1)
     
+    ax = safe_set.plot(bounds=bounds)
+    ax.set_title('P-Value Violation due to Slack')
+    vis.plot_drone_p_vals(filter_rollouts, cp_alerter, 3, ax=ax, bounds=bounds, alpha=1, vmin=0, vmax=1, epsilon=epsilon)
+    
+
     plt.show()

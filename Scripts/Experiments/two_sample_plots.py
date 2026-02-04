@@ -80,7 +80,8 @@ def vis_2d_poly(ax, limits, cp_model, epsilon, prune=False):
 
     return polytopes, r
 
-def covering_distribution(num_reps, num_fit, num_test, epsilon, two_sample=False, noise=None, verbose=True, plot=True, figsize=(5,3)):
+def covering_distribution(num_reps, num_fit, num_test, epsilon, two_sample=False, noise=None, 
+                          verbose=True, plot=True, fill=True, ax=None, hist_color='tab:blue', figsize=(5,3)):
     '''Get distribution of CP covering fraction using new rollouts.'''
     
     fracs = []
@@ -110,18 +111,30 @@ def covering_distribution(num_reps, num_fit, num_test, epsilon, two_sample=False
     tot_frac = np.mean(fracs)
 
     if plot:
-        fig, ax = plt.subplots(figsize=figsize)
-        ax.hist(fracs, bins='auto', range=[0,1], density=True, alpha=0.7)
+        if ax is None:
+            _, ax = plt.subplots(figsize=figsize)
+
+        # Plot filled in histogram and associated lower/upper bounds
+        if fill:
+            ax.hist(fracs, bins='fd', range=[0,1], density=True, alpha=0.7, color=hist_color)
         
-        ax.axvline(1-epsilon, color='red', linestyle='dashed', label=r'1-$\epsilon$')
-        ax.axvline(tot_frac, color='green', linestyle='dashed', label=r'$\Pr(x \in C(\epsilon))$')
-        
-        if two_sample:
-            ax.axvline(1-epsilon+1/(num_fit[0]+1)+1/num_fit[0], color='blue', linestyle='dashed', label=r'1-$\epsilon$+1/(N+1)+1/N')
+            ax.axvline(1-epsilon, color='red', linestyle='dashed', label=r'1-$\epsilon$')
+            ax.axvline(tot_frac, color='green', linestyle='dashed', label=r'$\Pr(x \in C(\epsilon))$')
+            
+            if two_sample:
+                ax.axvline(1-epsilon+1/(num_fit[0]+1)+1/num_fit[0], color='blue', linestyle='dashed', label=r'1-$\epsilon$+1/(N+1)+1/N')
+            else:
+                ax.axvline(1-epsilon+2/(num_fit[0]+1), color='blue', linestyle='dashed', label=r'1-$\epsilon$+2/(N+1)')
+        # Plot silhouette of histogram only
         else:
-            ax.axvline(1-epsilon+2/(num_fit[0]+1), color='blue', linestyle='dashed', label=r'1-$\epsilon$+2/(N+1)')
-        
-        # Can visualize this but won't perfectly match the beta due to ties
+            # Compute a density histogram and draw its step outline by hand
+            n, edges = np.histogram(fracs, bins='fd', range=(0, 1), density=True)
+            # Build stepwise x/y for the outline
+            x = np.repeat(edges, 2)[1:-1]
+            y = np.repeat(n, 2)
+            ax.plot(x, y, linewidth=1.5, label=f'N = {num_fit[0]}', alpha=0.8, color=hist_color)
+
+        # Can visualize this but won't perfectly match the beta
         # l = np.floor((num_fit+1)*(epsilon))
         # theory_dist = beta(num_fit+1-l, l)
         # values = np.linspace(np.min(fracs), np.max(fracs))
@@ -137,6 +150,31 @@ def covering_distribution(num_reps, num_fit, num_test, epsilon, two_sample=False
     
     return fracs, tot_frac, ax
 
+def multi_n_covering_distribution(num_reps, num_fit_list, num_test, epsilon, two_sample=False, noise=None, 
+                          verbose=True, figsize=(5,3), colors=None):
+    if colors is None:
+        cmap = plt.get_cmap('binary')
+        color_vals = np.linspace(0.6, 1, len(num_fit_list))
+        colors = [cmap(v) for v in color_vals]
+
+    # Use the first entry as the dense histogram with associated bounds
+    if verbose:
+        print('Starting to fit num_fit 0')
+    _, _, ax = covering_distribution(num_reps, num_fit_list[0], num_test, epsilon, 
+                                            two_sample=two_sample, noise=noise, verbose=False, 
+                                            plot=True, fill=True, ax=None, hist_color=colors[0], 
+                                            figsize=figsize)
+
+    # Repeat showing only silhouettes for the other values
+    for i, num_fit in enumerate(num_fit_list[1:]):
+        if verbose:
+            print(f'Starting to fit num_fit {i + 1}')
+        covering_distribution(num_reps, num_fit, num_test, epsilon, 
+                              two_sample=two_sample, noise=noise, verbose=False, 
+                              plot=True, fill=False, ax=ax, hist_color=colors[i+1],
+                              figsize=figsize)
+    return ax
+
 if __name__ == '__main__':
     # Leave empty to not save
     output_dir = '../Figures/theory_figs'
@@ -148,6 +186,7 @@ if __name__ == '__main__':
 
     #### Generate Data ####
     n_points = (30, 100)
+    num_fit_list = [n_points, (60, 100), (120, 100)]
     noise = 0.2
     F_points, G_points = sampler(n_points, noise)
     limits = np.array([[-2,3],[-1.5,2]])
@@ -180,10 +219,14 @@ if __name__ == '__main__':
     # Purely generate unsafe when studying coverage
     n_test = (1000, 0)
 
+    colors = ["tab:gray", "tab:orange", "tab:purple"]
+
     # One-sample
-    _, _, ax5 = covering_distribution(num_reps, n_points, n_test, epsilon, False, noise, False, True, figsize=figsize)
+    # _, _, ax5 = covering_distribution(num_reps, n_points, n_test, epsilon, False, noise, False, True, figsize=figsize)
+    ax5 = multi_n_covering_distribution(num_reps, num_fit_list, n_test, epsilon, False, noise, True, figsize=figsize, colors=colors)
     # Two-sample
-    _, _, ax6 = covering_distribution(num_reps, n_points, n_test, epsilon, True, noise, False, True, figsize=figsize)
+    # _, _, ax6 = covering_distribution(num_reps, n_points, n_test, epsilon, True, noise, False, True, figsize=figsize)
+    ax6 = multi_n_covering_distribution(num_reps, num_fit_list, n_test, epsilon, True, noise, True, figsize=figsize, colors=colors)
 
     # Also save the figures to desired location
     if output_dir:

@@ -167,19 +167,124 @@ class EllipsoidAvoidConstr(ObsAvoidConstr):
 class PolyAvoidConstr(ObsAvoidConstr):
     """Class to encode avoidance of polyhedra obstacles."""
     def __init__(self, As, bs):
-        self.As = np.array(As) # n x m x d
-        self.bs = np.array(bs) # n x m
-        # Number of obstacles
-        self.n = len(self.bs)
-        # Number of halfspaces per obstacle
-        self.m = self.As[0].shape[0]
-        # Dimension of state
-        self.d = self.As[0].shape[1]
+        self.As = np.asarray(As, dtype=float)  # (n, m, d)
+        self.bs = np.asarray(bs, dtype=float)  # (n, m)
+
+        # n0 = self.As.shape[0]
+        # centers = []
+        # keep_idx = []
+
+        # # Try to find an interior point per polytope
+        # for i in range(n0):
+        #     xi = geom.find_interior(self.As[i], self.bs[i])
+        #     if xi is None or not np.all(np.isfinite(xi)):
+        #         print(f'Failed to find polyhedron center for i={i}, dropping it')
+        #         continue
+        #     centers.append(xi)
+        #     keep_idx.append(i)
+
+        # if len(keep_idx) == 0:
+        #     # No valid polytopes; keep empty arrays and return early
+        #     self.As = np.zeros((0, 0, 0))
+        #     self.bs = np.zeros((0, 0))
+        #     self.centers = np.zeros((0, 0))
+        #     self.n = 0
+        #     self.m = 0
+        #     self.d = 0
+        #     return
+
+        # # Filter As/bs to the kept polytopes
+        # self.As = self.As[keep_idx, :, :]       # (n, m, d)
+        # self.bs = self.bs[keep_idx, :]          # (n, m)
+        # self.centers = np.vstack(centers)       # (n, d)
+
+        # Recompute sizes after filtering
+        self.n = self.As.shape[0]
+        self.m = self.As.shape[1]
+        self.d = self.As.shape[2]
 
     def __len__(self):
         """Each polyhedron contributes a single constraint equation."""
         return self.n
     
+    def compute_halfspaces_alternative(self, x):
+        """
+        For each state x_k and each polytope i, pick ONE halfspace (a_i, b_i):
+          - If x_k is inside polytope i: pick the nearest facet by signed distance (your original rule).
+          - If x_k is outside polytope i: shoot a ray from x_k to the stored center xi and take the first facet hit.
+        Returns:
+            ai: shape (p, n, d)
+            bi: shape (p, n)
+        """
+        # x is (p, d)
+        if x.ndim == 1:
+            x = x.reshape(1, -1)
+
+        # distances: (n, m, p), signed distances A_i x_k - b_i
+        # distances[i,j,k] = distance of point k to hyperplane j in polyhedron i.
+        distances = geom.distance_to_hyperplanes(self.As, x.T, self.bs, unsigned=False)
+
+        # inside mask: (n, p)
+        inside_mask = np.all(distances <= 0.0, axis=1)
+        
+        # For each point in x, find the most violated constraint in each polytope
+        # nearest_ind shape (n,p)
+        # nearest_ind[i,k] = index to hyperplane in polyhedron i which is farthest from point k
+        nearest_ind = np.argmax(distances, axis=1)  # (n, p)
+
+        # For outside points, replace with ray-entry facet
+        # outside mask over (n, p)
+        out_mask = ~inside_mask
+
+        # Direction from each x_k to each polytope's center xi: (n, p, d)
+        D = self.centers[:, None, :] - x[None, :, :]
+
+        # A_i x_k -> (n, p, m)
+        Ax = np.einsum('imd,kd->ikm', self.As, x)
+
+        # nmat = b_i - A_i x_k -> (n, p, m)
+        dist_in = self.bs[:, None, :] - Ax
+
+        # A_i d_{i,k} -> (n, p, m)
+        Ad = np.einsum('imd,ikd->ikm', self.As, D)
+
+        # Valid facets (violated at x and moving toward feasibility) and only for outside pairs
+        valid = (dist_in < 0.0) & (Ad < 0.0) & out_mask[:, :, None]
+
+        # t = n/Ad on valid entries; -inf otherwise
+        tmat = np.full_like(dist_in, fill_value=-np.inf, dtype=float)
+        tmat[valid] = dist_in[valid] / Ad[valid]
+
+        # Candidate hit facet: argmax over m (n, p)
+        j_hit = np.argmax(tmat, axis=2)
+
+        # Detect (i,k) with no valid facet (all -inf); only matters for outside pairs
+        no_valid = (~np.isfinite(np.max(tmat, axis=2))) & out_mask
+
+        # Fallback: most violated facet at x (argmax of A_i x_k - b_i) -> (n, p)
+        fallback = np.argmax(Ax - self.bs[:, None, :], axis=2)
+
+        # Choose j for outside pairs: ray-hit if exists, else fallback; keep original for inside
+        j_choice = np.where(no_valid, fallback, j_hit)
+
+        # Write back into nearest_ind only for outside pairs
+        nearest_ind[out_mask] = j_choice[out_mask]
+
+        # Now extract ai, bi using nearest_ind (shape (n, p))
+        indices_poly = np.arange(self.n)[:, None]   # (n,1)
+        ai = self.As[indices_poly, nearest_ind]     # (n, p, d)
+        bi = self.bs[indices_poly, nearest_ind]     # (n, p)
+
+        # Flip to enforce avoidance
+        ai = -ai
+        bi = -bi
+
+        # Reorder to (p, n, d) and (p, n)
+        ai = ai.transpose(1, 0, 2)
+        bi = bi.T
+
+        return ai, bi
+
     def compute_halfspaces(self, x):
         # x is shape (p,d)
         # distances is shape (n,m,p)
@@ -263,11 +368,8 @@ class RaggedPolyAvoidConstr(ObsAvoidConstr):
         ai_list = []
         bi_list = []
         for A, b, idx in zip(self.As, self.bs, nearest_ind):
-            try:
-                ai_list.append(A[idx])  # Shape (p, d) for this polytope
-                bi_list.append(b[idx])  # Shape (p,) for this polytope
-            except:
-                breakpoint()
+            ai_list.append(A[idx])  # Shape (p, d) for this polytope
+            bi_list.append(b[idx])  # Shape (p,) for this polytope
 
         # Stack the results into arrays of shape (p, n, d) and (p, n)
         ai = np.stack(ai_list, axis=1)  # Shape (p, n, d)
@@ -324,7 +426,7 @@ if __name__ == '__main__':
     r_ellipse = r_ellipse**2
     ax.set_aspect('equal')
 
-    prune = True
+    prune = False
     ax2 = two.vis_2d_points(F_points, G_points)
     polyhedra, r_poly = two.vis_2d_poly(ax2, limits, two_cp_model, epsilon, prune=prune)
     ax2.set_aspect('equal')
@@ -381,30 +483,26 @@ if __name__ == '__main__':
 
             ax.scatter(test_point[0], test_point[1], marker='x', color='black')
 
-            try:
-                geom.plot_poly([(F_list[j], g_list[j])], ax, colors=['black'], alpha=0.3, bounds=limits, vertex=False)
+            geom.plot_poly([(F_list[j], g_list[j])], ax, colors=['black'], alpha=0.3, bounds=limits, vertex=False)
 
-                # Also plot the individual constraints separately
-                for k in range(F_list.shape[1]):
-                    ak = F_list[j,k]
-                    bk = g_list[j,k]
+            # Also plot the individual constraints separately
+            for k in range(F_list.shape[1]):
+                ak = F_list[j,k]
+                bk = g_list[j,k]
 
-                    # Solve for y as a function of x (assuming ak = [a1, a2] and a2 ≠ 0)
-                    x_vals = np.linspace(limits[0][0], limits[0][1], 100)
+                # Solve for y as a function of x (assuming ak = [a1, a2] and a2 ≠ 0)
+                x_vals = np.linspace(limits[0][0], limits[0][1], 100)
 
-                    # Check for vertical line (a2 == 0), otherwise solve for y
-                    if ak[1] != 0:
-                        y_vals = (bk - ak[0] * x_vals) / ak[1]
-                    else:
-                        # If a2 == 0, it's a vertical line where x = bk/a1
-                        x_vals = np.full(100, bk / ak[0])
-                        y_vals = np.linspace(limits[1][0], limits[1][1], 100)
+                # Check for vertical line (a2 == 0), otherwise solve for y
+                if ak[1] != 0:
+                    y_vals = (bk - ak[0] * x_vals) / ak[1]
+                else:
+                    # If a2 == 0, it's a vertical line where x = bk/a1
+                    x_vals = np.full(100, bk / ak[0])
+                    y_vals = np.linspace(limits[1][0], limits[1][1], 100)
 
-                    ax.plot(x_vals, y_vals, color='black', linestyle='dashed', alpha=0.3)
-                    ax.set_xlim(limits[0])
-                    ax.set_ylim(limits[1])
-
-            except:
-                breakpoint()
+                ax.plot(x_vals, y_vals, color='black', linestyle='dashed', alpha=0.3)
+                ax.set_xlim(limits[0])
+                ax.set_ylim(limits[1])
 
     plt.show()

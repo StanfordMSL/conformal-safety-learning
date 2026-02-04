@@ -13,7 +13,7 @@ class FilteredPolicy(Policy):
         pass
 
     @abstractmethod
-    def fit(policy_model, alerter, eps):
+    def fit(self, policy_model, alerter, eps):
         """Modify original policy_model to account for alerter."""
         pass
 

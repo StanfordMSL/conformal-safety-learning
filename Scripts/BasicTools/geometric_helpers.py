@@ -1,7 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon, Circle
-import polytope as ply
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
@@ -10,6 +9,7 @@ import scipy.linalg as linalg
 import open3d as o3d
 from scipy.optimize import linprog
 import scipy
+import polytope as ply
 
 def gen_unit_vectors(num_draws, n):
     """Generate vectors uniformly on unit n-dim hypersphere."""
@@ -145,12 +145,8 @@ def prune_poly(A_orig, b_orig, verbose=False):
     # Normalize constraints
     n, d = A.shape
     for i in range(n):
-        # Note: assumes no c = 0
-        c = np.linalg.norm(A[i, :])
-
-        if np.allclose(c, 0):
-            breakpoint()
-
+        # Note: clip to ensure c > 0
+        c = np.clip(np.linalg.norm(A[i, :]), 1e-2, np.inf)
         A[i, :] = A[i, :] / c
         b[i] = b[i] / c
 
@@ -307,7 +303,7 @@ def plot_poly(polytopes, ax, colors=None, alpha=0.5, bounds=None, vertex=False, 
             vertices = ply.extreme(poly_obj)
         else:
             vertices = polytope
-        
+
         # Needed in case the polytope is actually empty
         if vertices is None:
             continue

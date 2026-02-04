@@ -26,10 +26,11 @@ class AlertSystem(ABC):
     def alert(self, observations):
         pass
     
-def fit_alerter(num_fit, exp_gen, policy, alerter, verbose=True):
-    '''Fit alert system in-place using newly generated rollouts.'''  
+def fit_alerter(num_fit, exp_gen, policy, alerter, verbose=True, max_iters=np.inf, num_workers=-1, seed=None):
+    '''Fit alert system in-place using newly generated rollouts.''' 
     # Keep running until reach certain number of error
-    rollouts = hp.execute_rollouts_until(num_fit, 'crash', exp_gen, policy, None, verbose)
+    rollouts = hp.execute_rollouts_until(num_fit, 'crash', exp_gen, policy, None,
+                    verbose=verbose, max_iters=max_iters, num_workers=num_workers, seed=seed)
 
     outputs = alerter.fit(rollouts)
 

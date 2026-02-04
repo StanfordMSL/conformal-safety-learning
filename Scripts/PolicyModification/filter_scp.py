@@ -18,8 +18,16 @@ from Transformers.PCAtransformer import PCATransformer
 
 class FilteredSCPMPC(FilteredPolicy):
     """Wrapper to implement SCP MPC with additional alerter constraints."""
-    def __init__(self):
-        pass
+    def __init__(self, Fx, gx, slack_penalty=None, num_iters=None, prune=False, tangent=False):
+        # May want to update teh slack penalty once have added constraints
+        self.slack_penalty = slack_penalty
+        # May want to update number of iterations once have added constraints
+        self.num_iters = num_iters
+        # M
+        self.prune = prune
+        self.tangent = tangent
+        self.Fx = Fx
+        self.gx = gx
 
     def reset(self, xf):
         self.mpc_solver.reset(xf)
@@ -29,10 +37,16 @@ class FilteredSCPMPC(FilteredPolicy):
             if self.alerter.transformer is not None:
                 raise Exception('lrt currently only supported with no transformer.')
             polyhedra, _ = compute_poly(self.alerter.CP_model, eps, prune=prune, verbose=verbose)
+            # Merge with Fx, gx to ensure bounded
+            As = [np.concatenate([P[0], self.Fx], axis=0) for P in polyhedra]
+            bs = [np.concatenate([P[1], self.gx], axis=0) for P in polyhedra]
+            # Previously
+            # As = [P[0] for P in polyhedra]
+            # bs = [P[1] for P in polyhedra]
             if prune:
-                obs_list = [RaggedPolyAvoidConstr([P[0] for P in polyhedra], [P[1] for P in polyhedra])]
+                obs_list = [RaggedPolyAvoidConstr(As, bs)]
             else:
-                obs_list = [PolyAvoidConstr([P[0] for P in polyhedra], [P[1] for P in polyhedra])]
+                obs_list = [PolyAvoidConstr(As, bs)]
 
         elif self.alerter.type_flag == 'norm':
             if self.alerter.transformer is not None:
@@ -47,7 +61,7 @@ class FilteredSCPMPC(FilteredPolicy):
         
         return obs_list
 
-    def fit(self, policy_model, alerter, eps, num_iters=None, prune=False, tangent=False, verbose=False):
+    def fit(self, policy_model, alerter, eps, verbose=False):
         self.alerter = alerter
         self.eps = eps
         self.alerter.compute_cutoff(self.eps)
@@ -56,7 +70,7 @@ class FilteredSCPMPC(FilteredPolicy):
             raise Exception('Please change alerter to have pwr=True')
 
         # Incorporate the alerter constraints into the MPC
-        obs_list = self.init_alerter_obstacles(eps, prune, tangent, verbose)
+        obs_list = self.init_alerter_obstacles(eps, self.prune, self.tangent, verbose)
 
         # policy_model is the original mpc model without filter constraints
         # Reset so can copy
@@ -65,8 +79,13 @@ class FilteredSCPMPC(FilteredPolicy):
         self.mpc_solver.add_obs_constr(obs_list)
 
         # May need to add more iterations in case original solver was one-shot
-        if num_iters is not None:
-            self.mpc_solver.num_iters = num_iters
+        if self.num_iters is not None:
+            self.mpc_solver.num_iters = self.num_iters
+
+        # May need to adjust slack penalty based on added constraints
+        # (e.g., soft penalty to entering SUS region)
+        if self.slack_penalty is not None:
+            self.mpc_solver.slack_penalty = self.slack_penalty
 
     def get_moments(self, x):
         return self.mpc_solver.get_moments(x)
@@ -82,11 +101,15 @@ class FilteredSCPMPC(FilteredPolicy):
             test_points = self.mpc_solver.x_traj.copy()
 
         # Helpful debugging to make sure constraints respected
-        # p_vals = self.alerter.CP_model.predict_p(test_points)
-        # if np.max(p_vals) > self.eps:
-        #     print('largest p-val', np.max(p_vals))
-        #     print('alerter triggered', np.any(self.alerter.alert(self.mpc_solver.x_traj)))
-        #     print('obstacle triggered', np.any(self.mpc_solver.hit_obs_constr(self.mpc_solver.x_traj)))
+        p_vals = self.alerter.CP_model.predict_p(test_points)
+        if np.max(p_vals) > self.eps:
+            alerter_triggered = np.any(self.alerter.alert(self.mpc_solver.x_traj))
+            obstacle_triggered = np.any(self.mpc_solver.hit_obs_constr(self.mpc_solver.x_traj))
+            # print('largest p-val', np.max(p_vals))
+            # print('alerter triggered', alerter_triggered)
+            # print('obstacle triggered', obstacle_triggered)
+            # assert alerter_triggered
+            # assert obstacle_triggered
 
         tf = time.time()
         # print('Filter One-step time', tf - t0)

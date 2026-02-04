@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import pickle
 import copy
 import os
+import multiprocessing as mp
 
 import BasicTools.helpers as hp
 import BasicTools.plotting_helpers as vis
@@ -283,22 +284,22 @@ class NNAlertSystem(AlertSystem):
             # then take the score at this index post-sorting. Except python zero 
             # indexes so use k-1
             if self.num_cp == 0:
-                X = self.X[self.Y == 0]
+                self.cutoff = self.eps
             else:
                 X = self.CP_set
 
-            with torch.no_grad():
-                # Prepare for model
-                X_query = torch.tensor(X, dtype=torch.float32).to(device)
-                # Predict the outputs
-                preds = self.model(X_query).squeeze()
-                if self.loss == 'BCE':
-                    preds = nn.Sigmoid()(preds)
-                scores = preds.cpu().detach().numpy()
-            
-            k = int(np.ceil((len(scores)+1)*(1-self.eps)))
-            # Sort in ascending order then take the k-1'st
-            self.cutoff = np.sort(scores)[k-1]
+                with torch.no_grad():
+                    # Prepare for model
+                    X_query = torch.tensor(X, dtype=torch.float32).to(device)
+                    # Predict the outputs
+                    preds = self.model(X_query).squeeze()
+                    if self.loss == 'BCE':
+                        preds = nn.Sigmoid()(preds)
+                    scores = preds.cpu().detach().numpy()
+                
+                k = int(np.ceil((len(scores)+1)*(1-self.eps)))
+                # Sort in ascending order then take the k-1'st
+                self.cutoff = np.sort(scores)[k-1]
     
     def predict(self, observations):
         # Normalize the observations
@@ -321,9 +322,11 @@ class NNAlertSystem(AlertSystem):
         return scores <= self.cutoff
 
 if __name__ == '__main__':
+    mp.set_start_method("spawn", force=True)
+
     #### User Settings ####
     EXP_NAME = 'pos' # 'pos', 'speed', 'cbf'
-    SYS_NAME = 'linear' # 'body', 'linear'
+    SYS_NAME = 'body' # 'body', 'linear'
     EXP_DIR = os.path.join('..', 'data', EXP_NAME + '_' + SYS_NAME)
     
     POLICY_NAME = 'mpc'
@@ -331,10 +334,10 @@ if __name__ == '__main__':
     verbose = True
 
     # Conformal settings
-    num_test_runs = 20
+    num_test_runs = 100
     num_fit = 50
-    num_cp = 20
-    epsilon = 0.2
+    num_cp = 0 # 20
+    epsilon = 0.9 # 0.2
 
     #### Load the experiment generator #### 
     exp_gen = pickle.load(open(os.path.join(EXP_DIR, 'exp_gen.pkl'), 'rb'))

@@ -26,9 +26,11 @@ from Policies.obs_avoid_constr import PolyAvoidConstr
 from BasicTools.JE_compatibility import JEPolicy, get_JE_to_AF_thrust_coeff
 from Policies.point_cloud_avoid import PointCloudConstr
 
+from Policies.linear_solve import LinearOLsolve
+
 # To suppress cvxpy DPP warning
-# import warnings
-# warnings.filterwarnings("ignore")
+import warnings
+warnings.filterwarnings("ignore")
 
 def run_with_timeout(func, timeout, *args, **kwargs):
     with concurrent.futures.ThreadPoolExecutor() as executor:
@@ -39,291 +41,12 @@ def run_with_timeout(func, timeout, *args, **kwargs):
         except concurrent.futures.TimeoutError:
             return None
 
-class LinearOLsolve():
-    """Does one open-loop trajectory optimization with affine dynamics and linearized avoidance constraints."""
-
-    def __init__(self, horizon, n, p, n_x=0, n_u=0, n_x_eq=0, slack_penalty=np.inf, retry=False, **solver_args):
-        # T where plan for x0, x1, ..., xT and u0, u1, ..., uT-1
-        self.horizon = horizon
-
-        # State and control dimensions (per time)
-        self.n = n
-        self.p = p
-
-        # Total number of state and input inequality constraints across entire horizon i.e., summed over time
-        # If these numbers change, a new LinearOLsolve object should be instantiated
-        self.n_x = n_x
-        self.n_u = n_u
-        # Total number of state equality constraints (beyond dynamic constraints)
-        self.n_x_eq = n_x_eq
-
-        # Coefficient to add to cost multiplying slack variable
-        self.slack_penalty = slack_penalty
-
-        self.retry = retry
-
-        self.solver_args = solver_args
-
-        # Initialize optimization variables
-        self.x = cvx.Variable(self.horizon * self.n)
-        self.u = cvx.Variable((self.horizon-1) * self.p)
-        
-        # Slack variable associated with linearized ellipsoid constraints
-        self.slack = cvx.Variable(1)
-
-        self.start_state = cvx.Parameter(self.n)
-        self.goal_state_block = cvx.Parameter(self.horizon * self.n)
-        # Allow for a nonzero target control action
-        self.goal_u_block = cvx.Parameter((self.horizon-1) * self.p)
-
-        self.dyn_constr = []
-        self.state_constr = []
-        self.state_constr_eq = []
-        self.input_constr = []
-
-        self.A_block = cvx.Parameter((self.n * (self.horizon-1), self.n * (self.horizon-1)))
-        self.B_block = cvx.Parameter((self.n * (self.horizon-1), self.p * (self.horizon-1)))
-        self.C_block = cvx.Parameter(self.n * (self.horizon-1))
-
-        if self.n_x:
-            self.F_x_block = cvx.Parameter((self.n_x, self.n * self.horizon))
-            self.g_x_block = cvx.Parameter(self.n_x)
-        if self.n_u:
-            self.F_u_block = cvx.Parameter((self.n_u, self.p * (self.horizon-1)))
-            self.g_u_block = cvx.Parameter(self.n_u)
-        if self.n_x_eq:
-            self.H_x_block = cvx.Parameter((self.n_x_eq, self.n * self.horizon))
-            self.h_x_block = cvx.Parameter(self.n_x_eq)
-
-        self.CQ_block = cvx.Parameter((self.n * self.horizon, self.n * self.horizon), PSD=True)
-        self.CR_block = cvx.Parameter((self.p * (self.horizon-1), self.p * (self.horizon-1)), PSD=True)
-        # Penalize sum_{t=1}^{T-1} ||u_t - u_{t-1}||_S^2
-        self.S_block = cvx.Parameter((self.p * (self.horizon - 2), self.p * (self.horizon-2)), PSD=True)
-
-        self.regQ_block = cvx.Parameter((self.n * self.horizon, self.n * self.horizon), PSD=True)
-        self.regR_block = cvx.Parameter((self.p * (self.horizon-1), self.p * (self.horizon-1)), PSD=True)
-
-        self.x_reg_block = cvx.Parameter(self.horizon * self.n)
-        self.u_reg_block = cvx.Parameter((self.horizon-1) * self.p)
-
-    def build_cost_matrices(self, CQ_list, CR_list, S_list=None, regQ=None, regR=None):
-        """Build and store necessary cost matrices known a priori for repeated use."""
-        self.CQ_block.value = linalg.block_diag(*CQ_list)
-        self.CR_block.value = linalg.block_diag(*CR_list)
-
-        if len(S_list):
-            self.S_block.value = linalg.block_diag(*S_list)
-
-        if regQ is not None:
-            self.regQ_block.value = linalg.block_diag(*([regQ] * self.horizon))
-
-        if regR is not None:
-            self.regR_block.value = linalg.block_diag(*([regR] * (self.horizon-1)))
-
-    def build_dynamics_constraints(self, A_list, B_list, C_list):
-        """Enforce constraint that x(t+1) = Ad x(t) + Bd u(t) + Cd"""
-        self.A_block.value = sparse.block_diag(A_list) # A_list features A0, A1, A2, ..., AT-1
-        self.B_block.value = sparse.block_diag(B_list) # B_list features B0, B1, B2, ..., BT-1
-        self.C_block.value = np.hstack(C_list) # C_list features C0, C1, C2, ..., CT-1
-
-    def build_state_inequality_constraints(self, F_x_list, g_x_list):
-        if self.slack_penalty == np.inf:
-            F_block = sparse.block_diag(F_x_list)
-            g_block = np.hstack(g_x_list)
-        else:
-            # Normalize each row to make slack more interprettable as modifying distance to halfspace
-            norms = []
-            for F_x in F_x_list:
-                row_norms = np.linalg.norm(F_x, axis=1)
-                # To avoid divide by 0
-                row_norms[row_norms == 0] = 1
-                norms.append(row_norms)
-            F_block = sparse.block_diag([F_x / norms[i][:,np.newaxis] for i, F_x in enumerate(F_x_list)])
-            g_block = np.hstack([g_x / norms[i] for i, g_x in enumerate(g_x_list)])
-
-        self.F_x_block.value = F_block
-        self.g_x_block.value = g_block
-
-    def build_input_constraints(self, F_u_list, g_u_list):
-        self.F_u_block.value = sparse.block_diag(F_u_list)
-        self.g_u_block.value = np.hstack(g_u_list)
-
-    def build_state_equality_constraints(self, H_x_list, h_x_list):
-        if self.slack_penalty == np.inf:
-            H_block = sparse.block_diag(H_x_list)
-            h_block = np.hstack(h_x_list)
-        else:
-            # Normalize each row to make slack more interprettable as modifying distance to halfspace
-            norms = np.concatenate([np.linalg.norm(H_x, axis=1) if H_x.shape[0] else [0] for H_x in H_x_list])
-            norms[norms == 0] = 1 # To avoid divide by 0
-            norms = norms[:,np.newaxis]
-            H_block = sparse.block_diag([H_x / norms[i][:,np.newaxis] if H_x.shape[0] else H_x for i, H_x in enumerate(H_x_list)])
-            h_block = np.hstack([h_x / norms[i] for i, h_x in enumerate(h_x_list)])
-
-        self.H_x_block.value = H_block
-        self.h_x_block.value = h_block
-
-    def build_constraints(self):
-        """Build and store constraints known a priori for possible repeated use."""
-        self.dyn_constr = [self.x[self.n:] == self.A_block @ self.x[:-self.n] + self.B_block @ self.u + self.C_block]
-        if self.n_u > 0:
-            self.input_constr = [self.F_u_block @ self.u <= self.g_u_block]
-        if self.n_x > 0:
-            if self.slack_penalty == np.inf:
-                self.state_constr = [self.F_x_block @ self.x <= self.g_x_block]
-            else:
-                self.state_constr = [self.F_x_block @ self.x <= self.g_x_block + self.slack]
-        if self.n_x_eq > 0:
-            if self.slack_penalty == np.inf:
-                self.state_constr_eq = [self.H_x_block @ self.x == self.h_x_block]
-            else:
-                self.state_constr_eq = [cvx.abs(self.H_x_block @ self.x - self.h_x_block) <= self.slack]
-
-        self.constraints = self.dyn_constr + self.input_constr + self.state_constr + self.state_constr_eq
-        
-        # Add starting state constraint
-        self.constraints += [self.x[:self.n] == self.start_state]
-
-    def build_cost(self):
-        """Define the cost function for possible repeated use."""
-        self.x_cost = cvx.quad_form(self.x-self.goal_state_block, self.CQ_block)
-        self.u_cost = cvx.quad_form(self.u-self.goal_u_block, self.CR_block)
-
-        if self.slack_penalty < np.inf:
-            self.slack_cost = self.slack_penalty * cvx.abs(self.slack) # **2
-        else:
-            self.slack_cost = 0
-
-        if self.S_block.value is not None:
-            self.smooth_cost = cvx.quad_form(self.u[self.p:] - self.u[:-self.p], self.S_block)
-        else:
-            self.smooth_cost = 0
-        
-        self.reg_cost = 0
-        if self.regQ_block.value is not None:
-            self.reg_cost += cvx.quad_form(self.x - self.x_reg_block, self.regQ_block)
-        if self.regR_block.value is not None:
-            self.reg_cost += cvx.quad_form(self.u - self.u_reg_block, self.regR_block)
-
-        self.cost = self.x_cost + self.u_cost + self.slack_cost + self.reg_cost + self.smooth_cost
-
-    def build_problem(self):
-        """Build the constraints and cost then form the cvxpy optimization problem."""
-        self.build_constraints()
-        self.build_cost()
-        self.problem = cvx.Problem(cvx.Minimize(self.cost), self.constraints)
-
-    def solve(self, x0, xf, uf=None, x_lin=None, u_lin=None):
-        """Given current x0 and goal state xf solve for optimal trajectory."""
-
-        # xf can either be a single-state or a 
-        # concatenated array of multiple states for tracking
-        if len(xf) == len(x0):
-            xf_block = np.concatenate([xf]*self.horizon)  
-        else:
-            xf_block = xf.copy()
-
-        self.start_state.value = x0
-        self.goal_state_block.value = xf_block
-
-        if uf is None:
-            uf = np.zeros(self.p)
-        if len(uf) == self.p:
-            uf_block = np.concatenate([uf]*(self.horizon-1))
-        else:
-            uf_block = uf.copy()
-
-        self.goal_u_block.value = uf_block
-
-        if x_lin is not None:
-            self.x_reg_block.value = x_lin.flatten()
-
-        if u_lin is not None:
-            self.u_reg_block.value = u_lin.flatten()
-
-        solver_failed = False     
-        try:
-            t0 = time.time()
-            # NOTE: Can try using CLARABEL here, it is slower but
-            # results in better solutions empirically
-            self.problem.solve(solver='OSQP', **self.solver_args)
-            # print('x_cost', self.x_cost.value)
-            # print('u_cost', self.u_cost.value)
-            # print('smooth_cost', self.smooth_cost.value)
-            # print('slack_cost', self.slack_cost.value)
-            # print('reg_cost', self.reg_cost.value)
-            tf = time.time()
-            # print('Just solve time', tf - t0)
-        except cvx.SolverError:
-            solver_failed = True
-
-        if not solver_failed:
-            # Unpack the solution
-            status = self.problem.status
-        else:
-            status = 'solver_error'
-        
-        # if status != 'optimal':
-        #     print('status', status)
-
-        if self.retry:
-            try:
-                timeout = self.solver_args['time_limit']
-            except KeyError:
-                timeout = np.inf
-
-            if self.slack_penalty < np.inf:
-                slack_start = self.slack_penalty
-                runtime = time.time()
-                while status in ['infeasible', 'infeasible_inaccurate', 'solver_error'] and runtime < timeout:
-                    # Try again with smaller slack value
-                    self.slack_penalty = 0.01 * self.slack_penalty
-
-                    print('Reduced slack penalty', self.slack_penalty)
-
-                    self.build_problem()
-                    
-                    solver_failed = False        
-                    try:
-                        # NOTE: Can try using CLARABEL here, it is slower but
-                        # results in better solutions empirically
-                        self.problem.solve(solver='OSQP', **self.solver_args)
-                    except cvx.SolverError:
-                        solver_failed = True
-
-                    if not solver_failed:
-                        # Unpack the solution
-                        status = self.problem.status
-                    else:
-                        status = 'solver_error'
-
-                # Reset the slack value
-                self.slack_penalty = slack_start
-        
-        x_flat = self.x.value
-
-        if x_flat is not None:
-            x_traj = x_flat.reshape((self.horizon, self.n))
-        else:
-            x_traj = None
-        
-        u_flat = self.u.value
-        
-        if u_flat is not None:
-            u_traj = u_flat.reshape((self.horizon-1, self.p))
-        else:
-            u_traj = None
-        
-        slack_val = self.slack.value
-
-        return x_traj, u_traj, slack_val
-
 class SCPsolve(Policy):
     """SCP trajectory optimizer which iteratively linearizes dynamics and avoidance constraints."""
 
     def __init__(self, horizon, n, p, CQ_list, CR_list, system, Fx_list=[], gx_list=[], Fu_list=[], gu_list=[], Hx_list=[], hx_list=[],
                  obs_list=[], terminal_obs_list=[], S_list=None, regQ=None, regR=None, slack_penalty=np.inf, retry=False, num_iters=1, align_yaw_cutoff=np.inf, 
-                 u0=None, tail_policy=None, total_timeout=np.inf, **solver_args):
+                 u0=None, tail_policy=None, total_timeout=np.inf, noise_scale=None, **solver_args):
         self.horizon = horizon
         self.n = n # State dimension
         self.p = p # Control dimension
@@ -348,7 +71,8 @@ class SCPsolve(Policy):
         self.slack_penalty = slack_penalty # Penalty for avoidance constraint slack
         self.retry = retry
         self.solver_args = solver_args # Additional cvxpy solver arguments
-
+        self.noise_scale = noise_scale
+    
         self.n_x = sum([len(gx) for gx in gx_list]) # Total number of state inequality constraints
         self.n_u = sum([len(gu) for gu in gu_list]) # Total number of input inequality constraints
         self.n_x_eq = sum([len(hx) for hx in hx_list]) # Total number of state equality constraints
@@ -552,6 +276,51 @@ class SCPsolve(Policy):
 
         return A_list, B_list, C_list
     
+    def avoid_obs_init_guess(self, x_traj):
+        # Modify initial guess for x_traj so that avoid being inside obstacles
+        """Preprocess to make sure no waypoints in initial solution violate static/dynamic obstacles
+        and possibly add some slight noise to improve use as initial guess."""
+        init_x = x_traj.copy()
+        # boolean: True = valid, False = invalid
+        # Note: important to keep treating this as bool and not int, can cause bugs
+        is_valid = ~self.hit_obs_constr(init_x, terminal=False)
+
+        if np.all(is_valid):
+            return init_x
+        # If no points valid, just make all the first (current) state
+        elif np.all(~is_valid):
+            return np.repeat(init_x[[0]], len(init_x), axis=0)
+        else:
+            # Get valid and invalid indices
+            valid_pts = init_x[is_valid]
+
+            # For each invalid point, find nearest valid point (vectorized), (n_invalid, n_valid)
+            dists = np.linalg.norm(init_x[~is_valid][:, None, :] - valid_pts[None, :, :], axis=2)
+            nearest_valid_idx = np.argmin(dists, axis=1)
+
+            # Replace invalid waypoints with nearest valid ones
+            init_x[~is_valid] = valid_pts[nearest_valid_idx]
+
+        return init_x
+
+    def noise_init_guess(self, x_traj, u_traj):
+        # Possibly add some noise to initial waypoints
+        # This can be helpful to escape local minima
+        init_x = x_traj.copy()
+        init_u = u_traj.copy()
+        n_x = init_x.shape[1]
+        noise_x = self.noise_scale[None,:n_x]
+        if not np.allclose(noise_x, 0):
+            state_noise = noise_x * np.random.randn(*x_traj.shape)
+            init_x += state_noise
+
+        noise_u = self.noise_scale[None,n_x:]
+        if not np.allclose(noise_u, 0):
+            command_noise = noise_u * np.random.randn(*u_traj.shape)
+            init_u += command_noise
+
+        return init_x, init_u
+
     def build_init_guess(self, x0, copy_last=False):
         """Form initial trajectory optimization guess."""
         x_traj = [x0]
@@ -577,6 +346,14 @@ class SCPsolve(Policy):
         self.x_traj = np.array(x_traj)
         self.u_traj = np.array(u_traj)
 
+        # Can help to escape local minima
+        if self.noise_scale is not None:
+            self.x_traj, self.u_traj = self.noise_init_guess(self.x_traj, self.u_traj)
+
+        # Modify initial guess so that avoids obstacles
+        if len(self.obs_constr):
+            self.x_traj = self.avoid_obs_init_guess(self.x_traj)
+
     def prepare_state_inequality_constraints(self, obs_constr_on=True):
         # Only proceed if we have at least one constraint
         if self.n_x == 0: return
@@ -597,8 +374,7 @@ class SCPsolve(Policy):
 
             # If x is feasible, then can verify that guess is inside the convex feasible region it produces
             # is_feasible = np.array([np.all(obs_F_x_list[i] @ self.x_traj[i] - obs_g_x_list[i] <= 1e-3) for i in range(len(self.x_traj))])
-            # if not np.all(is_feasible):
-            #     breakpoint()
+            # assert(np.all(is_feasible))
         else:
             # Dummy constraints
             obs_F_x_list = [np.zeros((num_obs[k], self.n)) for k in range(self.horizon)]
@@ -793,55 +569,74 @@ class SCPsolve(Policy):
         # _, u_traj_hist, slack_val = self.solve(x0)
         # tf = time.time()
         # print('SCP solver time', tf-t0)
-    
+
     def get_moments(self, x):
         # Since a deterministic policy, just return the prediction
         return self.apply_onestep(x)
 
-def vis_open_loop(x0, scp_solver, targets=None, ax=None, bounds=None, colors=None):
-    """Visuailze an example open-loop plan"""    
-    x_traj_hist, u_traj_hist, slack = scp_solver.solve(x0, targets)
+    def clone(self):
+        """
+        Return a lightweight, independent copy of the SCPsolve policy.
+        Rebuilds the internal OL solver and drops cached trajectories.
+        """
+        # Recreate with same constructor parameters.
+        # NOTE: We pass obs_list and terminal_obs_list so n_x counts stay consistent.
+        new = SCPsolve(
+            horizon=self.horizon,
+            n=self.n,
+            p=self.p,
+            CQ_list=[C.copy() for C in self.CQ_list],
+            CR_list=[R.copy() for R in self.CR_list],
+            system=self.system,  # assumes system is safe to share or is immutable
+            Fx_list=[Fx.copy() for Fx in self.Fx_list] if len(self.Fx_list) else [],
+            gx_list=[g.copy()  for g  in self.gx_list] if len(self.gx_list) else [],
+            Fu_list=[Fu.copy() for Fu in self.Fu_list] if len(self.Fu_list) else [],
+            gu_list=[g.copy()  for g  in self.gu_list] if len(self.gu_list) else [],
+            Hx_list=[Hx.copy() for Hx in self.Hx_list] if len(self.Hx_list) else [],
+            hx_list=[h.copy()  for h  in self.hx_list] if len(self.hx_list) else [],
+            obs_list=list(self.obs_constr),                   # keep references or deepcopy if they mutate
+            terminal_obs_list=list(self.terminal_obs_constr),
+            S_list=[S.copy() for S in self.S_list] if self.S_list is not None else None,
+            regQ=None if self.regQ is None else self.regQ.copy(),
+            regR=None if self.regR is None else self.regR.copy(),
+            slack_penalty=self.slack_penalty,
+            retry=self.retry,
+            num_iters=self.num_iters,
+            align_yaw_cutoff=self.align_yaw_cutoff,
+            u0=self.u0.copy() if isinstance(self.u0, np.ndarray) else self.u0,
+            tail_policy=(self.tail_policy[0].copy(), self.tail_policy[1].copy()) if self.tail_policy is not None else None,
+            total_timeout=self.total_timeout,
+            noise_scale=self.noise_scale,
+            **self.solver_args
+        )
 
-    if colors is None:
-        cmap = plt.get_cmap('viridis')
-        colors = cmap(np.linspace(0, 1, len(x_traj_hist)))
-    elif not isinstance(colors, list):
-        colors = [colors] * len(x_traj_hist)
-    
-    if ax is None:
-        ax = vis.init_axes(3)
-    
-    for i in range(len(x_traj_hist)):
-        vis.plot_drone_pos(x_traj_hist[i,:,:3], rollout_color=colors[i], ax=ax)
+        # Clear any cached trajectory state; run_policy() will call reset() anyway.
+        new.x_traj = None
+        new.u_traj = None
+        new.prepared = self.prepared  # carry the "prepared for targets" flag
+        # If you want the same goal pre-loaded (not required), you can:
+        if hasattr(self, "xf"):
+            # reset_final=False keeps CQf as-is; run_policy will reset() with exp.xg
+            new.reset(self.xf, reset_final=False)
 
-    if len(scp_solver.xf) == 3:
-        ax.scatter(scp_solver.xf[0], scp_solver.xf[1], scp_solver.xf[2], s=50, c='black', marker='o')
-    else:
-        xf_block = scp_solver.xf.reshape((-1,9))
-        ax.scatter(xf_block[:,0], xf_block[:,1], xf_block[:,2], s=50, c='black', marker='o')
+        return new
 
-    if bounds is not None:
-        ax.set_xlim(bounds[0])
-        ax.set_ylim(bounds[1])
-        ax.set_zlim(bounds[2])
 
-    ax.set_aspect('equal')
-
-    return x_traj_hist, u_traj_hist, slack, ax
 
 if __name__ == "__main__":  
     #### User Settings ####
-    EXP_NAME = 'nerf' # 'pos', 'pos_multi', 'speed', 'cbf', 'nerf'
+    EXP_NAME = 'pos' # 'pos', 'pos_multi', 'speed', 'cbf', 'nerf'
     SYS_NAME = 'body' # 'body', 'linear'
     EXP_DIR = os.path.join('..', 'data', EXP_NAME + '_' + SYS_NAME)
     
     # Fix the random seed
-    np.random.seed(0)
+    seed = 0
+    np.random.seed(seed)
 
     POLICY_NAME = 'mpc'
 
     # Whether to save the resulting policy
-    SAVE = False
+    SAVE = True
     verbose = True
 
     # Whether to impose state bounding box constraints
@@ -853,15 +648,14 @@ if __name__ == "__main__":
 
     #### Load the experiment generator #### 
     exp_gen = pickle.load(open(os.path.join(EXP_DIR, 'exp_gen.pkl'), 'rb'))
-    # exp_gen.system.dt = 0.1
     exp = exp_gen.sample_exp()
     system = exp.system
     bounds = exp.bounds
 
     # Can use for a simple test setup
-    exp.xs = np.array([6.5,-1.25,0.75, 0,0,np.pi/2, 0,0,0])
-    exp.xg = np.array([-6,0,1, 0.0,0.0,np.pi/2, 0.0,0.0,0.0])
-    
+    # exp.xs = np.array([6.5,-1.25,0.75, 0,0,np.pi/2, 0,0,0])
+    # exp.xg = np.array([-6,0,1, 0.0,0.0,np.pi/2, 0.0,0.0,0.0])
+
     #### Initialize the policy ####
     horizon = 20
     n = 9
@@ -869,9 +663,9 @@ if __name__ == "__main__":
 
     # Actual controller
     q_p = 1
-    q_z = 100 # 1 for sim experiments
-    q_v = 50
-    q_e = 5 # 0.5 for sim experiments
+    q_z = 1 # 1 for sim experiments, 100 for hardware
+    q_v = 50 # Originally 50, can reduce to go faster
+    q_e = 0.5 # 0.5 for sim experiments, 5 for hardware
     q_w = 0.5
     q_f = 0.1
     CQ = np.diag([q_p, q_p, q_z, q_e, q_e, q_e, q_v, q_v, q_v])
@@ -917,7 +711,7 @@ if __name__ == "__main__":
         A, B, C = exp.system.dynamics_jac(exp.xg, u0)
         K, CQf, E = dlqr(A, B, CQ, CR)
 
-        num_iters = 1 # 2
+        num_iters = 1
         regQ = None
         regR = None
 
@@ -1027,34 +821,39 @@ if __name__ == "__main__":
     hx_list = []
 
     # Necessary to improve smoothness in hardware execution
-    qj_w = 100
-    qj_f = 0
-    S = np.diag([qj_f, qj_w, qj_w, qj_w])
-    S_list = [S] * (horizon - 2)
+    # qj_w = 100
+    # qj_f = 0
+    # S = np.diag([qj_f, qj_w, qj_w, qj_w])
+    # S_list = [S] * (horizon - 2)
     # Note: We used no S in the simulation experiments
-    # S_list = []
+    S_list = []
 
     tail_policy = None
-    slack_penalty = 1e4 # np.inf
+    slack_penalty = 1e2 # np.inf
     retry = False
     # For speed-based alignment make < np.inf
     # align_yaw_cutoff = np.inf
     align_yaw_cutoff = 0.5
     u0 = np.array([9.81,0,0,0])
-    # total_timeout = np.inf
-    total_timeout = 0.13 # 0.08 for dt = 0.05
+    # No time limit in sim so can parallelize
+    total_timeout = np.inf
+    # total_timeout = 0.13 # 0.08 for dt = 0.05
     # For OSQP
     # Seems like can get good performance as low as 0.01
     # Note: ignored by CLARABEL
-    time_limit = 0.05 # Was 0.02 for dt = 0.05
-    solver_args = {'time_limit':time_limit, 'ignore_dpp':True, 'verbose':False}
+    # time_limit = 0.05 # Was 0.02 for dt = 0.05
+    noise_scale = None
+
+    # solver_args = {'time_limit':time_limit, 'ignore_dpp':True, 'verbose':False}
+    # No time limit so can parallelize
+    solver_args = {'ignore_dpp':True, 'verbose':False}
     # For CLARABEL
     # max_iter = 1000
     # solver_args = {'max_iter':max_iter, 'ignore_dpp':True, 'verbose':False, 'time_limit':time_limit}
     solver = SCPsolve(horizon, n, p, CQ_list, CR_list, system, Fx_list=Fx_list, gx_list=gx_list,
                       Fu_list=Fu_list, gu_list=gu_list, Hx_list=Hx_list, hx_list=hx_list, obs_list=obs_list, terminal_obs_list=terminal_obs_list, 
                       S_list=S_list, regQ=regQ, regR=regR, slack_penalty=slack_penalty, retry=retry, num_iters=num_iters, align_yaw_cutoff=align_yaw_cutoff, 
-                      u0=u0, tail_policy=tail_policy, total_timeout=total_timeout, **solver_args)
+                      u0=u0, tail_policy=tail_policy, total_timeout=total_timeout, noise_scale=noise_scale, **solver_args)
     solver.reset(exp.xg)
 
     # Save the solver, note this requires resetting
@@ -1074,21 +873,21 @@ if __name__ == "__main__":
     # Can first visualize open-loop
     # solver.reset(np.zeros(9))
     # ax = exp.safe_set.plot(bounds=bounds)
-    # x_traj_hist, u_traj_hist, slack, ax = vis_open_loop(exp.xs, solver, ax, bounds)
+    # x_traj_hist, u_traj_hist, slack, ax = vis.vis_open_loop(exp.xs, solver, ax, bounds)
     # xf_block = x_traj_hist[-1].flatten()
     # solver.reset(xf_block)
     # ax = exp.safe_set.plot(bounds=bounds)
-    # x_traj_hist, u_traj_hist, slack, ax = vis_open_loop(exp.xs + np.random.rand(9), solver, ax, bounds)
+    # x_traj_hist, u_traj_hist, slack, ax = vis.vis_open_loop(exp.xs + np.random.rand(9), solver, ax, bounds)
     # plt.show()
 
     # If want to visualize one specific experiment
-    num_runs = 1
-    traj = hp.run_policy(exp, solver, None)
-    rollouts = hp.Rollouts([traj])
+    # num_runs = 1
+    # traj = hp.run_policy(exp, solver, None)
+    # rollouts = hp.Rollouts([traj])
     
     # If want to run from random starts/goals
-    # num_runs = 3
-    # rollouts = hp.execute_rollouts(num_runs, exp_gen, solver, None, verbose)
+    num_runs = 20
+    rollouts = hp.execute_rollouts(num_runs, exp_gen, solver, None, verbose, seed=seed)
 
     safe_set = rollouts.trajs[0].safe_set
 

@@ -1,7 +1,12 @@
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
 import copy
+import time
+import os
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from tqdm import tqdm
+import random
+import torch
+import multiprocessing as mp
 
 class Trajectory():
     '''One trajectory and associated information.'''
@@ -80,8 +85,47 @@ class Rollouts():
         
         return train_X, train_Y
 
-def run_policy(exp, policy, alert_system=None):
+def _set_deterministic_env():
+    # Pin BLAS/OpenMP to 1 thread to avoid non-deterministic reductions
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("MKL_NUM_THREADS", "1")
+    os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
+def set_seed(seed=None):
+    if seed is not None:
+        np.random.seed(seed)
+        random.seed(seed)
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+# Use a spawn context for CUDA/NumPy safety and speed
+_SPAWN_CTX = mp.get_context("spawn")
+
+def _executor_factory(use_processes=True, num_workers=1):
+    """
+    Returns an Executor class or factory that creates an executor with the desired start method.
+    - If use_processes: ProcessPoolExecutor with spawn context
+    - Else: ThreadPoolExecutor
+    """
+    if use_processes:
+        # Return a factory so callers can do: with ExecutorFactory(...) as ex:
+        return (lambda **kw: ProcessPoolExecutor(mp_context=_SPAWN_CTX, **kw))
+    else:
+        return ThreadPoolExecutor
+
+def run_policy(exp, policy, alert_system=None, clone=False, seed=None):
     '''Runs policy from start until close to goal, timeout, alert, or crash.'''
+    set_seed(seed)
+
+    if clone:
+        # First clone the policy and alert system to be thread-safe
+        pol = policy.clone()
+        al = copy.deepcopy(alert_system) if alert_system is not None else None
+        return run_policy(exp, pol, al, False, seed)
+    
     states = [exp.xs]
     observations = []
     actions = []
@@ -108,25 +152,33 @@ def run_policy(exp, policy, alert_system=None):
         if count == exp.timeout-1:
             break
 
-        # If current observation triggers an alert, stop running
-        if alert_system is not None and alert_system.alert(obs):
-            flag = 'alert'
+        # Compute the action to apply
+        action = policy.apply_onestep(obs)
 
-        elif exp.crash_checker is not None and exp.crash_checker(curr_state):
+        # If current observation triggers an alert, stop running
+        if alert_system is not None:
+            if hasattr(alert_system, 'use_action') and alert_system.use_action:
+                to_alert = alert_system.alert(obs, action)
+            else:
+                to_alert = alert_system.alert(obs)
+            if to_alert:
+                flag = 'alert'
+                break
+
+        # If didn't alert, then check for crash (so if alert at same time of crash don't count as a failure)
+        if exp.crash_checker is not None and exp.crash_checker(curr_state):
             flag = 'crash'
-        
-        if flag in ['alert', 'crash']:
             break
-        
-        offset = np.linalg.norm(curr_state - exp.xg, ord=np.inf)
+
+        # offset = np.linalg.norm(curr_state - exp.xg, ord=np.inf)
+        # Check only position
+        offset = np.linalg.norm(curr_state[:3] - exp.xg[:3], ord=2)
         if offset < exp.success_offset:
             flag = 'success'
             break
 
-        # Compute the action to apply        
-        action = policy.apply_onestep(obs)
+        # Keep append here, that way always one more state/obs than action
         actions.append(action)
-
         # print('action', action)
 
         # Apply the action
@@ -136,44 +188,148 @@ def run_policy(exp, policy, alert_system=None):
         count += 1
         
     traj = Trajectory(states, actions, flag, observations, exp.safe_set, exp.xg)
-        
+
     return traj
 
-def execute_rollouts(num_runs, exp_gen, policy, alert_system=None, verbose=True):
-    '''Generate fixed number of rollouts when following a given policy.'''    
-    trajs = []
+# Note: executing in parallel is incompatible with internal time limits (e.g., on solve time) in policy
+def execute_rollouts(num_runs, exp_gen, policy, alert_system=None, verbose=True, num_workers=-1, seed=None):
+    """Generate fixed number of rollouts when following a given policy (possibly in parallel)."""
+    _set_deterministic_env()
+    set_seed(seed)
 
-    for run in range(num_runs):
-        exp = exp_gen.sample_exp()
-        traj = run_policy(exp, policy, alert_system)
-        trajs.append(traj)
+    exps = [exp_gen.sample_exp() for _ in range(num_runs)]
+
+    # Single-thread option
+    if num_workers == 1:
+        trajs = []
+
+        for run in range(num_runs):
+            t0 = time.time()
+            traj = run_policy(exps[run], policy, alert_system, False, seed)
+            tf = time.time()
+            trajs.append(traj)
+
+            if verbose:
+                print(f'Finished run {run}. Flag was {traj.flag}, Time was {tf - t0}')
+                # print(f'Achieved x: {traj.states[-1]}')
+                # print(f'Goal x: {exp.xg}')
+    else:
+        if num_workers == -1:
+            num_workers = max(1, os.cpu_count() - 1)
         
-        if verbose:
-            print(f'Finished run {run}. Flag was {traj.flag}')
-            # print(f'Achieved x: {traj.states[-1]}')
-            # print(f'Goal x: {exp.xg}')
-    
+        def _run_pool(ExecutorFactory):
+            trajs = [None] * num_runs
+            with ExecutorFactory(max_workers=num_workers) as ex:
+                futures = {ex.submit(run_policy, exps[i], policy, alert_system, True, seed): i
+                        for i in range(num_runs)}
+                # tqdm wrapper if verbose
+                if verbose:
+                    for fut in tqdm(as_completed(futures), total=num_runs, desc="Rollouts"):
+                        i = futures[fut]
+                        trajs[i] = fut.result()
+                else:
+                    for fut in as_completed(futures):
+                        i = futures[fut]
+                        trajs[i] = fut.result()
+            return trajs
+
+        # try:
+        #     trajs = _run_pool(ProcessPoolExecutor)
+        # except Exception as e:
+        #     if verbose:
+        #         print(f'Process parallelism failed ({type(e).__name__}: {e}), falling back to threads.')
+        #     trajs = _run_pool(ThreadPoolExecutor)
+
+        # Prefer processes-with-spawn; fall back to threads if that fails
+        try:
+            ProcessExec = _executor_factory(use_processes=True, num_workers=num_workers)
+            trajs = _run_pool(ProcessExec)
+        except Exception as e:
+            if verbose:
+                print(f'Process parallelism failed ({type(e).__name__}: {e}), falling back to single-thread.')
+            return execute_rollouts(num_runs, exp_gen, policy, alert_system=alert_system, verbose=verbose, num_workers=1, seed=seed)
+
     return Rollouts(trajs)
 
-def execute_rollouts_until(num_flag, flag, exp_gen, policy, alert_system=None, verbose=True, max_iters=np.inf):
-    '''Generate rollouts until collect enough trajectories with certain flag.'''    
+# Note: executing in parallel is incompatible with internal time limits (e.g., on solve time) in policy
+def execute_rollouts_until(num_flag, flag, exp_gen, policy, alert_system=None,
+                           verbose=True, max_iters=np.inf, num_workers=-1, seed=None):
+    """Generate rollouts until collect enough trajectories with a certain flag (parallel, with progress bar)."""
+    _set_deterministic_env()
+    set_seed(seed)
+
     trajs = []
     count = 0
-    run = 0
+    launched = 0
     
-    while count < num_flag and run < max_iters:
-        exp = exp_gen.sample_exp()
-        traj = run_policy(exp, policy, alert_system=alert_system)
-        trajs.append(traj)
-        
-        if traj.flag == flag:
-            count += 1
-        
-        if verbose:
-            print(f'Finished run {run}. Flag was {traj.flag}')
-            print(f'Collected of desired type is {count}')
-        run += 1
-    
+    # Single-thread option
+    if num_workers == 1:
+        while count < num_flag and launched < max_iters:
+            exp = exp_gen.sample_exp()
+            traj = run_policy(exp, policy, alert_system, False, seed)
+            trajs.append(traj)
+            
+            if traj.flag == flag:
+                count += 1
+
+            if verbose:
+                print(f'Finished run {launched}. Flag was {traj.flag}')
+                print(f'Collected of desired type is {count}')
+            launched += 1
+    else:
+        if num_workers == -1:
+            num_workers = max(1, os.cpu_count() - 1)
+
+        ProcessExec = _executor_factory(use_processes=True,  num_workers=num_workers)
+        ThreadExec  = _executor_factory(use_processes=False, num_workers=num_workers)
+        tried_threads = False
+        pbar = tqdm(total=num_flag, desc="Collecting flags") if verbose else None
+
+        def _submit_batch(ExecutorFactory, n):
+            exps = [exp_gen.sample_exp() for _ in range(n)]
+
+            n = len(exps)
+            results = [None] * n  # preserve submission order
+            with ExecutorFactory(max_workers=num_workers) as ex:
+                # Submit in order and remember each future's index
+                fut2idx = {
+                    ex.submit(run_policy, exps[i], policy, alert_system, True, seed): i
+                    for i in range(n)
+                }
+
+                # Update tqdm as jobs finish (fastest-first)
+                for fut in as_completed(fut2idx.keys()):
+                    i = fut2idx[fut]
+                    results[i] = fut.result()           # store by submission index
+                    if pbar is not None:
+                        pbar.update(1)                  # live progress
+
+            return results  # ordered by submission index
+
+        while count < num_flag and launched < max_iters:
+            n_to_launch = int(min(num_workers, max_iters - launched))
+            try:
+                executor = ThreadExec if tried_threads else ProcessExec
+                for traj in _submit_batch(executor, n_to_launch):
+                    trajs.append(traj)
+                    launched += 1
+                    if traj.flag == flag:
+                        count += 1
+                        if pbar is not None:
+                            pbar.update(1)
+
+                    if count >= num_flag:
+                        break
+
+            except Exception as e:
+                if verbose and not tried_threads:
+                    print(f'Process parallelism failed ({type(e).__name__}: {e}), falling back to single-thread.')
+                return execute_rollouts_until(num_flag, flag, exp_gen, policy, alert_system=alert_system,
+                           verbose=verbose, max_iters=max_iters, num_workers=1, seed=seed)
+
+        if pbar is not None:
+            pbar.close()
+
     return Rollouts(trajs)
 
 def form_delay_traj(traj, num_past, skip=1):
@@ -248,14 +404,14 @@ def relabel_observations(rollouts, obs_sampler_generator, verbose=False):
 
     return relabeled_rollouts
 
-def run_specific_experiments(endpoints, exp, policy, alert_system=None, verbose=False):
+def run_specific_experiments(endpoints, exp, policy, alert_system=None, verbose=False, clone=False, seed=None):
     # Run experiment from each (start, goal) pair
     num_runs = len(endpoints)
     trajs = []
     for i, (xs, xg) in enumerate(endpoints):
         exp.xs = xs
         exp.xg = xg
-        traj = run_policy(exp, policy, alert_system)
+        traj = run_policy(exp, policy, alert_system, clone=clone, seed=seed)
         trajs.append(traj)
         if verbose:
             print(f'Finished rollout {i} of {num_runs}')

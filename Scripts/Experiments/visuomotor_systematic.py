@@ -5,7 +5,8 @@ import os
 import torch
 
 import BasicTools.helpers as hp
-from WarningSystem.verifying_warning import bootstrap_generate_warning_rollouts, estimate_warning_stats, plot_warning_error, plot_warning_omegas
+import WarningSystem.verifying_warning as vw 
+# import bootstrap_generate_warning_rollouts, estimate_warning_stats, plot_warning_error, plot_warning_omegas, estimate_runtimes
 from WarningSystem.CP_alerter import CPAlertSystem
 from Transformers.KPCAtransformer import KPCATransformer
 from Transformers.PCAtransformer import PCATransformer
@@ -43,7 +44,7 @@ if __name__ == '__main__':
     # Whether to load (or generate) the experimental results
     LOAD = True
     # Whether to save the experimental results and figures
-    SAVE = True
+    SAVE = False
 
     output_dir = '../Figures/visuomotor_systematic_figs'
     figsize = (5,3)
@@ -53,7 +54,7 @@ if __name__ == '__main__':
     rollouts = pickle.load(open(os.path.join(EXP_DIR, 'labeled_rollouts.pkl'), 'rb'))
 
     #### List the Baselines ####
-    kpca_trans = KPCATransformer(n_components=n_components, kernel='rbf', weight=False, subselect=subselect, normalize=255)
+    kpca_trans = KPCATransformer(n_components=n_components, n_jobs=1, kernel='rbf', weight=False, subselect=subselect, normalize=255)
     kpca_alerter = CPAlertSystem(transformer=kpca_trans, pwr=True, type_flag='lrt')
 
     pca_trans = PCATransformer(n_components=n_components, weight=False, subselect=None, incremental=False, normalize=np.ones(7500)*255.)
@@ -89,8 +90,12 @@ if __name__ == '__main__':
     colors = ['blue', 'red', 'green', 'orange']
 
     #### Generate Experiment Data ####
-    if not LOAD_DATA:
-        test_rollouts_list, train_rollouts_list, beta = bootstrap_generate_warning_rollouts(num_reps, rollouts, num_fit, verbose=verbose)
+    
+    print("Collecting experiment data")
+
+    # Only load data if results not precomputed
+    if not LOAD_DATA and not LOAD:
+        test_rollouts_list, train_rollouts_list, beta = vw.bootstrap_generate_warning_rollouts(num_reps, rollouts, num_fit, verbose=verbose)
         if SAVE_DATA:
             pickle.dump(test_rollouts_list, open(os.path.join(EXP_DIR, 'test_rollouts_list'), 'wb'))
             pickle.dump(train_rollouts_list, open(os.path.join(EXP_DIR, 'train_rollouts_list'), 'wb'))
@@ -104,7 +109,11 @@ if __name__ == '__main__':
     # Add +1e-5 for numerical reasons
     eps_vals = np.linspace(1/(num_unsafe+1), num_unsafe/(num_unsafe+1), num_eps) + 1e-5
 
+    print("Finished collecting experiment data")
+
     #### Run Experiment ####
+
+    print("Running experiment")
 
     if LOAD:
         conditional_probs_arr = pickle.load(open(os.path.join(EXP_DIR, 'conditional_probs_arr'), 'rb'))
@@ -112,21 +121,35 @@ if __name__ == '__main__':
         omega_probs_arr = pickle.load(open(os.path.join(EXP_DIR, 'omega_probs_arr'), 'rb'))
     else:
         conditional_probs_arr, total_probs_arr, omega_probs_arr = \
-            estimate_warning_stats(test_rollouts_list, train_rollouts_list, alert_systems, eps_vals, verbose)
+            vw.estimate_warning_stats(test_rollouts_list, train_rollouts_list, alert_systems, eps_vals, verbose)
 
         if SAVE:
             pickle.dump(conditional_probs_arr, open(os.path.join(EXP_DIR, 'conditional_probs_arr'), 'wb'))
             pickle.dump(total_probs_arr, open(os.path.join(EXP_DIR, 'total_probs_arr'), 'wb'))
             pickle.dump(omega_probs_arr, open(os.path.join(EXP_DIR, 'omega_probs_arr'), 'wb'))
 
+    print("Finished running experiment")
+
+    # Also estimate the runtime associated with each method
+    # Set batched=False to better reflect single-query at inference
+    # Use one test trajectory (since already have many observations within one)
+    rollouts_for_timing = hp.Rollouts([test_rollouts_list[0].trajs[0]])
+    fitting_times, query_times = vw.estimate_runtimes(rollouts_for_timing, alert_systems, train_rollouts_list[0],
+                                                      batched=False, verbose=True)
+
+    print('Runtimes (sec):')
+    for i, name in enumerate(names):
+        print(f'{name} (fit, query): {fitting_times[i]}, {query_times[i]}')
+
+    #### Visualization ####
+
     # Check whether miss rate bound holds
     # The avg_total_probs is not meaningful because skewed due to test sample ratio being artificially adjusted.
-    # However, can still look at avg_conditional_probs. We use 
-    ax1, _, avg_conditional_probs, quant_conditional_probs, avg_total_probs, quant_total_probs = \
-        plot_warning_error(eps_vals, conditional_probs_arr, total_probs_arr, beta, names, None, colors)
+    # However, can still look at avg_conditional_probs.
+    ax1 = vw.plot_warning_error(eps_vals, conditional_probs_arr, total_probs_arr, beta, names, None, colors)[0]
 
     # Plot power curve
-    ax2, avg_omegas, quant_omegas = plot_warning_omegas(eps_vals, omega_probs_arr, names, None, colors)
+    ax2 = vw.plot_warning_omegas(eps_vals, omega_probs_arr, names, None, colors)[0]
 
     #### Save figures ####
 

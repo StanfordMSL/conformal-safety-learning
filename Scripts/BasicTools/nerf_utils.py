@@ -106,13 +106,9 @@ class NeRF():
         camera_to_world = P_c2n[None,:3, ...]
         self.camera_out.camera_to_worlds = camera_to_world
 
-        breakpoint()
-
         # render outputs
         with torch.no_grad():
             outputs = self.pipeline.model.get_outputs_for_camera(self.camera_out, obb_box=None)
-
-        breakpoint()
 
         image = outputs["rgb"]
 
@@ -268,8 +264,6 @@ def walk_in_nerf(nerf, starting_pose=np.zeros(6), pose_increment=0.05 * np.ones(
 
         return cv_image
     
-    breakpoint()
-
     curr_state = np.append(starting_pose, np.array([0.0,0.0,0.0]))
 
     cv_image = update_image(curr_state)
@@ -278,8 +272,6 @@ def walk_in_nerf(nerf, starting_pose=np.zeros(6), pose_increment=0.05 * np.ones(
 
     name = "Current Image"
     cv2.namedWindow(name)
-
-    breakpoint()
 
     while True:
 

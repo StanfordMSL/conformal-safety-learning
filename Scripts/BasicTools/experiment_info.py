@@ -23,8 +23,13 @@ class Experiment():
         self.bounds = bounds
 
     def crash_checker(self, state):
-        return self.safe_set.crash_checker(state)
-    
+        outside_bounds = False
+        if self.bounds is not None:
+            inside_bounds = np.all((self.bounds[:,0] <= state[:len(self.bounds)]) * 
+                                   (state[:len(self.bounds)] <= self.bounds[:,1]))
+            outside_bounds = 1 - inside_bounds
+        return outside_bounds or self.safe_set.crash_checker(state)
+
     def dynamics(self, state, action):
         return self.system.dynamics_step(state, action)
 
@@ -73,12 +78,12 @@ if __name__ == '__main__':
     EXP_DIR = os.path.join('../data', EXP_NAME + '_' + SYS_NAME)
 
     # Whether to save the experiment class
-    SAVE = False
+    SAVE = True
     
     ### Initialize End Conditions ####
 
-    timeout = 1500
-    success_offset = 0.5
+    timeout = 400 # Was previously 1500
+    success_offset = 1 # Was previously 0.5
 
     #### Initialize Safe Set ####
 
@@ -193,7 +198,8 @@ if __name__ == '__main__':
         if 'nerf' in EXP_NAME:
             dt = 0.1
         else:
-            dt = 0.05
+            # Was previously 0.05 (e.g., for generating systematic warning system results)
+            dt = 0.1
         Q = None
 
         # Drone parameters
@@ -211,7 +217,7 @@ if __name__ == '__main__':
             sat_lim_lb = np.array([0,-5,-5,-5])
             sat_lim_ub = np.array([nominal_thrust_coeff,5,5,5])
         system = ds.Drone(dt, Q, sat_lim_lb, sat_lim_ub)
-        
+
     else:
         raise Exception("System must be body or linear")
 

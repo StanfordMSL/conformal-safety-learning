@@ -1,11 +1,9 @@
 import matplotlib.pyplot as plt
+import matplotlib.ticker as ticker
 import numpy as np
-from PIL import Image, ImageOps
 
 from BasicTools import geometric_helpers as geom
 from Conformal.lrt_cp import compute_poly
-# from Scripts.BasicTools import geometric_helpers as geom
-# from Scripts.Conformal.lrt_cp import compute_poly
 
 def init_axes(d, view_angles=(90,-90), figsize=None):
     # view_angles = (elev, azim). Default to XY
@@ -17,6 +15,28 @@ def init_axes(d, view_angles=(90,-90), figsize=None):
         ax.view_init(*view_angles)
 
     return ax
+
+def set_bounds(bounds, ax):
+    d = len(bounds)
+
+    if bounds is not None:
+        ax.set_xlim(bounds[0])
+        ax.set_ylim(bounds[1])
+        if d == 3: ax.set_zlim(bounds[2])
+
+        # --- Major ticks: just a few, labeled ---
+        ax.set_xticks(np.linspace(bounds[0][0], bounds[0][1], 3))
+        ax.set_yticks(np.linspace(bounds[1][0], bounds[1][1], 3))
+        if d == 3: ax.set_zticks(np.linspace(bounds[2][0], bounds[2][1], 2))
+
+        # --- Minor ticks: fine grid, no labels ---
+        ax.xaxis.set_minor_locator(ticker.MultipleLocator((bounds[0][1]-bounds[0][0]) / 5))
+        ax.yaxis.set_minor_locator(ticker.MultipleLocator((bounds[1][1]-bounds[1][0]) / 5))
+        if d == 3: ax.zaxis.set_minor_locator(ticker.MultipleLocator((bounds[2][1]-bounds[2][0]) / 5))
+
+        # Enable both major and minor grids
+        ax.grid(True, which="major", linewidth=1.0)
+        ax.grid(True, which="minor", linewidth=0.5, linestyle=":", alpha=0.5)
 
 def get_speed_info(velocities):
     speeds = np.linalg.norm(velocities, axis=1)
@@ -76,7 +96,7 @@ def plot_drone_pos(positions, velocities=None, orientations=None, flag=None, vmi
         # Previously had rollout_color
         speeds = terminal_color
 
-    if d == 3:            
+    if d == 3:
         h = ax.scatter(positions[:,0], positions[:,1], positions[:,2], alpha=1, s=5, c=speeds, vmin=vmin, vmax=vmax)
         ax.scatter(positions[-1,0], positions[-1,1], positions[-1,2], marker='x', s=150, color=terminal_color)
         ax.plot(positions[:,0], positions[:,1], positions[:,2], linestyle='dashed', alpha=0.3, color=rollout_color)
@@ -92,7 +112,7 @@ def plot_drone_pos(positions, velocities=None, orientations=None, flag=None, vmi
     
     if velocities is not None and add_colorbar:
         fig = ax.get_figure()
-        fig.colorbar(h, ax=ax, label='Speed [m/s]')
+        fig.colorbar(h, ax=ax, label='Speed [m/s]', pad=0.1)
 
     if orientations is not None:
         ax = plot_drone_orientation(positions, orientations, ax)
@@ -121,12 +141,9 @@ def plot_drone_orientation(positions, orientations, ax, scale=2, alpha=0.5):
     avg_disp = np.mean(np.linalg.norm(positions[1:] - positions[:-1], axis=1))
     length = scale * avg_disp
 
-    try:
-        ax.quiver(positions[:,0], positions[:,1], positions[:,2], xbs[:,0], xbs[:,1], xbs[:,2], length=length, color='r', alpha=alpha)
-        ax.quiver(positions[:,0], positions[:,1], positions[:,2], ybs[:,0], ybs[:,1], ybs[:,2], length=length, color='g', alpha=alpha)
-        ax.quiver(positions[:,0], positions[:,1], positions[:,2], zbs[:,0], zbs[:,1], zbs[:,2], length=length, color='b', alpha=alpha)
-    except:
-        breakpoint()
+    ax.quiver(positions[:,0], positions[:,1], positions[:,2], xbs[:,0], xbs[:,1], xbs[:,2], length=length, color='r', alpha=alpha)
+    ax.quiver(positions[:,0], positions[:,1], positions[:,2], ybs[:,0], ybs[:,1], ybs[:,2], length=length, color='g', alpha=alpha)
+    ax.quiver(positions[:,0], positions[:,1], positions[:,2], zbs[:,0], zbs[:,1], zbs[:,2], length=length, color='b', alpha=alpha)
     return ax
 
 # Note: currently only 3D supported
@@ -145,7 +162,7 @@ def plot_drone_rollouts(rollouts, ax=None, plot_speed=True, plot_orientation=Fal
         vmin = np.min([vmin, np.min(speeds)])
         vmax = np.max([vmax, np.max(speeds)])
 
-    to_add_colorbar = True
+    to_add_colorbar = add_colorbar
 
     for i, traj in enumerate(rollouts.trajs):
         positions = traj.states[:,:3]
@@ -168,11 +185,7 @@ def plot_drone_rollouts(rollouts, ax=None, plot_speed=True, plot_orientation=Fal
         if velocities is not None:
             to_add_colorbar = False
 
-    if bounds is not None:
-        ax.set_xlim(bounds[0])
-        ax.set_ylim(bounds[1])
-        ax.set_zlim(bounds[2])
-
+    set_bounds(bounds, ax)
     ax.set_aspect('equal')
     
     if show:
@@ -201,11 +214,8 @@ def plot_actions(trajs, policy=None, thin=5, ax=None, bounds=None, alpha=0.1, sh
         ax.quiver(positions[:,0], positions[:,1], positions[:,2], 
                   vectors[:,0], vectors[:,1], vectors[:,2], 
                   color=colors[i], arrow_length_ratio=0.1, alpha=alpha)
-
-    if bounds is not None:
-        ax.set_xlim(bounds[0])
-        ax.set_ylim(bounds[1])
-        ax.set_zlim(bounds[2])
+    
+    set_bounds(bounds, ax)
 
     if show:
         plt.show()
@@ -299,13 +309,40 @@ def plot_drone_p_vals(rollouts, alerter, d, ax=None, bounds=None, alpha=1, vmin=
     fig = ax.get_figure()
     fig.colorbar(h, ax=ax)
 
+    set_bounds(bounds, ax)
+
+    return ax
+
+def vis_open_loop(x0, scp_solver, targets=None, ax=None, bounds=None, colors=None):
+    """Visuailze an example open-loop plan"""    
+    x_traj_hist, u_traj_hist, slack = scp_solver.solve(x0, targets)
+
+    if colors is None:
+        cmap = plt.get_cmap('viridis')
+        colors = cmap(np.linspace(0, 1, len(x_traj_hist)))
+    elif not isinstance(colors, list):
+        colors = [colors] * len(x_traj_hist)
+    
+    if ax is None:
+        ax = init_axes(3)
+    
+    for i in range(len(x_traj_hist)):
+        plot_drone_pos(x_traj_hist[i,:,:3], rollout_color=colors[i], ax=ax)
+
+    if len(scp_solver.xf) == 3:
+        ax.scatter(scp_solver.xf[0], scp_solver.xf[1], scp_solver.xf[2], s=50, c='black', marker='o')
+    else:
+        xf_block = scp_solver.xf.reshape((-1,9))
+        ax.scatter(xf_block[:,0], xf_block[:,1], xf_block[:,2], s=50, c='black', marker='o')
+
     if bounds is not None:
         ax.set_xlim(bounds[0])
         ax.set_ylim(bounds[1])
-        if d == 3:
-            ax.set_zlim(bounds[2])
+        ax.set_zlim(bounds[2])
 
-    return ax
+    ax.set_aspect('equal')
+
+    return x_traj_hist, u_traj_hist, slack, ax
 
 def plot_drone_coordinates(traj, dt=None):
     state_fig, axes = plt.subplots(3,3)

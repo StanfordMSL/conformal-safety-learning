@@ -35,13 +35,13 @@ class CLIPTransformer(Transformer):
 
         image_inputs = [self.preprocess(pil_image).to(self.device) for pil_image in pil_images]
         image_inputs = torch.stack(image_inputs)
-        
+
         with torch.no_grad():
-            trans_obs = self.clip_model.encode_image(image_inputs).squeeze()
+            trans_obs = self.clip_model.encode_image(image_inputs) # (N,D)
 
         # Lastly, normalize to unit norm. Then, ||x-y||^2 = ||x||^2 + ||y||^2 - 2 x^T y = 2 - 2 x^T y so
         # doing Euclidean CP will be equivalent to doing cos similarity CP.
-        norms = torch.norm(trans_obs, dim=1, keepdim=True)
+        norms = torch.norm(trans_obs, dim=1, keepdim=True) # (N,1)
         trans_obs = trans_obs / norms
         trans_obs = trans_obs.cpu().numpy()
 

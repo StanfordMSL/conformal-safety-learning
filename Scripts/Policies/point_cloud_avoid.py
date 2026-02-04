@@ -123,11 +123,8 @@ class PointCloudConstr(ObsAvoidConstr):
         gx_list = np.zeros((p, self.num_local))
 
         if not self.prune:
-            try:
-                Fx_list[:all_Fx.shape[0], :all_Fx.shape[1], :3] = all_Fx
-                gx_list[:all_gx.shape[0],:all_gx.shape[1]] = all_gx
-            except:
-                breakpoint()
+            Fx_list[:all_Fx.shape[0], :all_Fx.shape[1], :3] = all_Fx
+            gx_list[:all_gx.shape[0],:all_gx.shape[1]] = all_gx
         else:
             for i in range(x.shape[0]):
                 Fx = all_Fx[i]

@@ -34,7 +34,8 @@ if __name__ == '__main__':
     figsize=(4.5,3)
 
     # Fix the random seed
-    np.random.seed(0)
+    seed = 0
+    np.random.seed(seed)
 
     # Transformer settings
     transformer = None # PCATransformer(n_components=2, weight=False)
@@ -61,7 +62,7 @@ if __name__ == '__main__':
 
     #### Run of One Warning System Fit ####
     if not LOAD:
-        rollouts = hp.execute_rollouts_until(num_fit, 'crash', exp_gen, policy, None, verbose)
+        rollouts = hp.execute_rollouts_until(num_fit, 'crash', exp_gen, policy, None, verbose, seed=seed)
         if SAVE:
             pickle.dump(rollouts, open(os.path.join(EXP_DIR, 'rollouts.pkl'), 'wb'))
     else:
@@ -81,7 +82,7 @@ if __name__ == '__main__':
 
     # Generate new test rollouts with warning system
     if not LOAD:
-        test_rollouts = hp.execute_rollouts(num_test_runs, exp_gen, policy, cp_alerter, verbose)
+        test_rollouts = hp.execute_rollouts(num_test_runs, exp_gen, policy, cp_alerter, verbose, seed=seed)
         if SAVE:
             pickle.dump(test_rollouts, open(os.path.join(EXP_DIR, 'alert_rollouts.pkl'), 'wb'))
     else:
@@ -105,6 +106,7 @@ if __name__ == '__main__':
     ax2 = vis.init_axes(3, view_angles, figsize)
     safe_set.plot(bounds=bounds, ax=ax2)
     vis.plot_CP_set_proj(cp_alerter, 3, ax2, bounds, alpha=0.1)
+    vis.set_bounds(bounds, ax2)
     ax2.view_init(*view_angles)
     ax2.set_aspect('equal')
     ax2.set_xlabel('x [m]')
@@ -129,83 +131,10 @@ if __name__ == '__main__':
             full_name = os.path.join(output_dir, name)
             fig = ax.get_figure()
             fig.suptitle(titles[i])
-            fig.tight_layout()
+            # fig.tight_layout()
 
             # Previously had bbox_inches='tight' but was clipping
             fig.savefig(full_name + '.svg')
             fig.savefig(full_name + '.png', dpi=300)
 
     plt.show()
-
-# if __name__ == '__main__':  
-#     #### User Settings ####
-#     EXP_NAME = 'pos' # 'pos', 'speed', 'cbf'
-#     SYS_NAME = 'body' # 'track', 'body', 'linear'
-#     EXP_DIR = os.path.join('data', EXP_NAME + SYS_NAME)
-    
-#     SAVE = False 
-#     verbose = True
-#     print_time = True
-
-#     # CP Settings
-#     epsilon = 0.2
-#     transformer = None
-#     pwr = True
-#     type_flag = 'norm'
-
-#     #### Load the Experiment Generator ####
-#     exp_gen = pickle.load(open(os.path.join(EXP_DIR, 'exp_gen.pkl'), 'rb'))
-#     bounds = np.array([[-12.5, 12.5], [-12.5, 12.5]])
-
-#     #### Load the Policy ####
-#     nn_policy_model = pickle.load(open('data/nn_policy_model', 'rb'))
-#     policy = lambda x : nn_policy_model.apply_onestep(x, use_mean=False)
-
-#     #### Plot original rollouts with error states and covering set ####
-#     if True:
-#         num_fit = 25 # 50
-#         alerter = CP_alerter.CPAlertSystem(transformer, pwr, type_flag)
-#         train_rollouts, _ = asys.fit_alerter(num_fit, exp_gen, policy, alerter, verbose)
-#         alerter.compute_cutoff(epsilon)
-
-#         safe_set = train_rollouts.trajs[0].safe_set
-#         ax = safe_set.plot(bounds=bounds)
-#         ax.set_title('Training Rollouts')
-#         vis.plot_drone_rollouts(train_rollouts, ax, plot_speed=True, plot_orientation=False, bounds=bounds, show=False)
-
-#         vis.plot_CP_set_proj(alerter, 3, ax)
-
-#         # if transformer is None:
-#         #     # Plot the covering set, project balls to 3D i.e. if you perfectly matched the components
-#         #     # besides position this would be how far you could go from the center
-#         #     geom.plot_balls(alerter.points[:,:3], alerter.cutoff, ax=ax, label='')
-#         #     plt.show()
-#         # else:
-#         #     geom.plot_ellipses(alerter.error_obs, alerter.transformer.Q, alerter.transformer.D, alerter.cutoff, ax=ax)
-#         #     plt.show()
-#         #     breakpoint()
-
-#     # #### Plot just covering set, overlay new error states and rollouts ####
-#     #     num_test = 100
-#     #     test_rollouts, alert_frac = test_cover(num_test, exp_gen, policy, alerter, verbose)
-        
-#     #     safe_set = test_rollouts.trajs[0].safe_set
-#     #     ax = safe_set.plot(bounds=bounds)
-#     #     ax.set_title(f'Test Rollouts: (covering achieved = {alert_frac}, theory = {1-epsilon})')
-#     #     vis.plot_drone_rollouts(test_rollouts, ax, plot_speed=True, plot_orientation=False, bounds=bounds, show=False)
-
-#     #     if transformer is None:
-#     #         # Again plot the covering set using the training points
-#     #         geom.plot_balls(alerter.points[:,:3], alerter.cutoff, ax=ax, label='')
-#     #         plt.show()
-#     #     else:
-#     #         geom.plot_ellipses(alerter.error_obs, alerter.transformer.Q, alerter.transformer.D, alerter.cutoff, ax=ax)
-#     #         plt.show()
-
-#     #### Plot distribution of coverage ####
-#     if False:
-#         num_reps = 50
-#         num_fit = 50
-#         num_test = 100
-#         plot = True
-#         fracs = covering_distribution(num_reps, num_fit, exp_gen, policy, epsilon, num_test, transformer, verbose, plot)

@@ -1,6 +1,7 @@
 import numpy as np
 import copy
 import matplotlib.pyplot as plt
+import time
 
 import BasicTools.helpers as hp
 from WarningSystem.CP_alerter import CPAlertSystem
@@ -208,9 +209,13 @@ def plot_quants(eps_vals, probs_arr, names, quants=[0.1,0.9], ax=None, colors=No
 
     return avg_probs, quant_probs, ax
 
-def plot_warning_error(eps_vals, conditional_probs_arr, total_probs_arr, beta, names, quants=None, colors=None):
+def plot_warning_error(eps_vals, conditional_probs_arr, total_probs_arr, beta, names, quants=None, colors=None, axes=None):
     """Plot estimated and upper bound on conditional and total error without warning."""
-    avg_conditional_probs, quant_conditional_probs, ax1 = plot_quants(eps_vals, conditional_probs_arr, names, quants, None, colors)
+    if axes is not None:
+        ax = axes[0]
+    else:
+        ax = None
+    avg_conditional_probs, quant_conditional_probs, ax1 = plot_quants(eps_vals, conditional_probs_arr, names, quants, ax, colors)
     
     ax1.plot(eps_vals, eps_vals, color='black', label=r'Bound: $\epsilon$', linewidth=2)
     ax1.set_xlabel(r'Miss Rate $\epsilon$') #  , fontsize=13)
@@ -219,10 +224,14 @@ def plot_warning_error(eps_vals, conditional_probs_arr, total_probs_arr, beta, n
     ax1.grid(True)
     ax1.legend()
 
-    avg_total_probs, quant_total_probs, ax2 = plot_quants(eps_vals, total_probs_arr, names, quants, None, colors)
+    if axes is not None:
+        ax = axes[1]
+    else:
+        ax = None
+    avg_total_probs, quant_total_probs, ax2 = plot_quants(eps_vals, total_probs_arr, names, quants, ax, colors)
     ax2.plot(eps_vals, eps_vals * beta, color='black', label=r'Bound: $\epsilon \beta$', linewidth=2)
     ax2.set_xlabel(r'Miss Rate $\epsilon$') #, fontsize=13)
-    ax2.set_ylabel('Pr(no warning and usafe)') #, fontsize=13)
+    ax2.set_ylabel('Pr(no warning and unsafe)') #, fontsize=13)
     # ax2.set_title(r'Pr(no warning and unsafe) as vary $\epsilon$', fontsize=16)
     ax2.grid(True)
     ax2.legend()
@@ -255,10 +264,10 @@ def plot_roc(avg_conditional_probs, avg_omegas, names, ax=None):
 
     return ax
 
-def plot_warning_omegas(eps_vals, omegas_arr, names, quants=None, colors=None):
+def plot_warning_omegas(eps_vals, omegas_arr, names, quants=None, colors=None, ax=None):
     '''Plot P(no warning | safe) as vary epsilon.'''
     # shape num_alert, num_rep, num_eps -> num_alert, num_eps
-    avg_omegas, quant_omegas, ax = plot_quants(eps_vals, omegas_arr, names, quants, colors=colors)
+    avg_omegas, quant_omegas, ax = plot_quants(eps_vals, omegas_arr, names, quants, ax=ax, colors=colors)
     # ax.plot(eps_vals, eps_vals, color='black', label='y=x')
     ax.set_xlabel(r'Miss Rate $\epsilon$') #, fontsize=13)
     ax.set_ylabel('Pr(no warning | safe)') #, fontsize=13)
@@ -267,3 +276,47 @@ def plot_warning_omegas(eps_vals, omegas_arr, names, quants=None, colors=None):
     ax.legend()
     
     return ax, avg_omegas, quant_omegas
+
+def estimate_runtimes(test_rollouts, alert_systems, train_rollouts, batched=False, verbose=False):
+    """Compute the fitting time and average per-query inference time."""
+    fitting_times = []
+    query_times = []
+
+    for i, alerter in enumerate(alert_systems):        
+        if verbose:
+            print(f'Starting alerter {i}')
+   
+        alert_system = copy.deepcopy(alerter)
+        t0 = time.time()
+        alert_system.fit(train_rollouts)
+        t1 = time.time()
+        fitting_time = t1 - t0
+        fitting_times.append(fitting_time)
+
+        if verbose:
+            print(f'Alerter {i} fit time: {fitting_time}')
+
+        count = 0
+        query_time = 0
+        for traj in test_rollouts.trajs:
+            if batched:
+                t0 = time.time()
+                alert_system.predict(traj.observations)
+                t1 = time.time()
+                query_time += (t1 - t0)
+                count += len(traj.observations)
+            else:
+                for obs in traj.observations:
+                    t0 = time.time()
+                    alert_system.predict(obs[None,:])
+                    t1 = time.time()
+                    query_time += (t1 - t0)
+                    count += 1
+
+        query_time /= count
+        query_times.append(query_time)
+
+        if verbose:
+            print(f'Alerter {i} query time: {query_time}')
+
+    return fitting_times, query_times

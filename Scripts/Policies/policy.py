@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod 
+import copy
 
 class Policy(ABC):
     @abstractmethod
@@ -20,5 +21,8 @@ class Policy(ABC):
     @abstractmethod
     def apply_onestep(self, x):
         pass
+
+    def clone(self):
+        return copy.deepcopy(self)
 
     

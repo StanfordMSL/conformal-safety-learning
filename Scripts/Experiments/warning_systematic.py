@@ -78,7 +78,7 @@ if __name__ == '__main__':
     # outlier_svm_alerter = OutlierSVMAlertSystem(verbose=False, **{'nu':0.5})
 
     nncp_alert_systems = [lrt_cp_alerter, norm_cp_alerter, nearest_safe_alerter]
-    nncp_names = ['Unsafe-Safe', 'Unsafe', '-Safe'] 
+    nncp_names = ['Unsafe-Safe', 'Unsafe', '-Safe']
     nncp_colors = ['blue', 'red', 'green']
 
     ml_alert_systems = [nn_alerter, no_bal_nn_alerter, rf_alerter, no_bal_rf_alerter, svm_alerter, no_bal_svm_alerter]
@@ -98,7 +98,7 @@ if __name__ == '__main__':
     no_bal_svm_classifier = SVMAlertSystem(balance=False, verbose=False, num_cp=0, svm_type='SVC', **{'C':1e4, 'kernel':'rbf'})
 
     classifier_systems = [nn_classifier, no_bal_nn_classifier, rf_classifier, no_bal_rf_classifier, svm_classifier, no_bal_svm_classifier]
-    classifier_names = ['Bal NN', 'NN', 'Bal RF', 'RF', 'Bal SVM', 'SVM']
+    classifier_names = ['Bal NN', 'NN', 'Bal-RF', 'RF', 'Bal SVM', 'SVM']
     classifier_colors = ['darkred', 'red', 'darkgreen', 'lime', 'darkmagenta', 'magenta']
 
     #### Generate the Data ####
@@ -123,7 +123,7 @@ if __name__ == '__main__':
     our_eps_vals = np.linspace(1/(num_fit+1), num_fit/(num_fit+1), num_fit) + 1e-5
 
     #### Run NNCP Ablations ####
-    
+
     if LOAD_NNCP:
         nncp_conditional_probs_arr = pickle.load(open(os.path.join(EXP_DIR, 'nncp_conditional_probs_arr'), 'rb'))
         nncp_total_probs_arr = pickle.load(open(os.path.join(EXP_DIR, 'nncp_total_probs_arr'), 'rb'))
@@ -175,7 +175,7 @@ if __name__ == '__main__':
     ax4, ml_avg_omegas, ml_quant_omegas = plot_warning_omegas(eps_vals, ml_omega_probs_arr, ml_names, None, ml_colors)
     
     # Add our method to plot
-    plot_quants(our_eps_vals, [nncp_omega_probs_arr[0,:,:]], ['Ours'], quants=None, ax=ax4, colors=['blue'])
+    plot_quants(our_eps_vals, [nncp_omega_probs_arr[0,:,:]], ['Ours'], quants=None, ax=ax4, colors=['orange'])
 
     # Overlay the classifiers
     for i, name in enumerate(classifier_names):

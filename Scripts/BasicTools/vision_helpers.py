@@ -199,7 +199,6 @@ def save_traj(images, output_path, hz=None, save_as_video=True, image_labels=[],
                 font = ImageFont.truetype("DejaVuSans.ttf", label_size)
             except IOError:
                 font = ImageFont.load_default()  # Fallback if "DejaVuSans.ttf" is unavailable
-                breakpoint()
 
             draw = ImageDraw.Draw(fig)
             font_color = (0, 0, 0) # RGB so black

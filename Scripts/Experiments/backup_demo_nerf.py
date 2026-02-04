@@ -87,9 +87,6 @@ if __name__ == '__main__':
     print('# unsafe', num_unsafe)
     print('beta', beta)
     print('epsilon', epsilon)
-
-    breakpoint()
-
     print('smallest allowed epsilon', 1/(rollouts.count_subset('crash')+1))
 
     #### Fit warning system using safety data ####

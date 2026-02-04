@@ -18,11 +18,14 @@ if __name__ == '__main__':
     EXP_DIR = os.path.join('..', 'data', EXP_NAME + '_' + SYS_NAME)
     
     # Fix the random seed
-    np.random.seed(0)
+    seed = 0
+    np.random.seed(seed)
 
     POLICY_NAME = 'mpc'
     FILTER_SUFFIX = 'backup'
 
+    # Whether to load or generate the train rollouts
+    LOAD_DATA = True
     # Whether to load (or fit) the modified policy
     LOAD_FILTER = True
     # Whether to load (or execute from scrath) test runs of the modified policy
@@ -55,9 +58,10 @@ if __name__ == '__main__':
     # Re-use elements of original policy also for tracking
     tracking_policy = copy.deepcopy(policy)
 
-    # Tracking controller 
+    # Tracking controller
+    # Make more aggressive so that generally reach safe trajectory by time of original warning trigger
     q_p = 1
-    q_v = 0.5
+    q_v = 5 # Previously 0.5
     q_e = 0.5
     q_w = 0.5
     q_f = 0.1
@@ -76,7 +80,7 @@ if __name__ == '__main__':
                             policy.system, policy.Fx_list, policy.gx_list,
                             policy.Fu_list, policy.gu_list, [], [], policy.obs_constr, policy.terminal_obs_constr, policy.S_list, policy.regQ, 
                             policy.regR, policy.slack_penalty, policy.retry, policy.num_iters, policy.align_yaw_cutoff, 
-                            policy.u0, policy.tail_policy, policy.total_timeout, **policy.solver_args)
+                            policy.u0, policy.tail_policy, policy.total_timeout, policy.noise_scale, **policy.solver_args)
 
     #### Create the backup SCP ####
     tracking_release = 0.2
@@ -91,7 +95,11 @@ if __name__ == '__main__':
                               free_interim=free_interim, max_track=max_track, total_timeout=total_timeout, verbose=True)
 
     #### Fit the alerter and filter ####
-    rollouts = pickle.load(open(os.path.join(EXP_DIR, 'rollouts.pkl'), 'rb'))
+    if not LOAD_DATA:
+        num_fit = 25
+        rollouts = hp.execute_rollouts_until(num_fit, 'crash', exp_gen, policy, None, verbose, seed=seed)
+    else:
+        rollouts = pickle.load(open(os.path.join(EXP_DIR, 'rollouts.pkl'), 'rb'))
     beta = np.round(rollouts.count_subset('crash') / rollouts.num_runs, 3)
 
     if not LOAD_FILTER:
@@ -99,7 +107,8 @@ if __name__ == '__main__':
         cp_alerter.fit(rollouts)
         # Now, fit the filter using the alerter
         # May consider turning prune=True for online runtime improvement
-        filter_system.fit(policy, cp_alerter, epsilon, num_iters=1, prune=False, verbose=True)
+        # Previously num_iters = 1
+        filter_system.fit(policy, cp_alerter, epsilon, num_iters=2, prune=False, verbose=True)
 
         if SAVE:
             pickle.dump(filter_system, open(os.path.join(EXP_DIR, f'{POLICY_NAME}_{FILTER_SUFFIX}_policy.pkl'), 'wb'))
@@ -129,7 +138,7 @@ if __name__ == '__main__':
     if EXP_NAME == 'pos_multi':
         view_angles = (80,60)
     else:
-        view_angles = (55,60)
+        view_angles = (75,60)
 
     # Visualize the backup rollouts
     fallback_rollouts = filter_system.fallback_rollouts
@@ -165,7 +174,7 @@ if __name__ == '__main__':
             if titles[i]:
                 fig.suptitle(titles[i])
 
-            fig.tight_layout()
+            # fig.tight_layout()
 
             # Previously had bbox_inches='tight' but was clipping
             fig.savefig(full_name + '.svg')

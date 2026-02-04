@@ -8,7 +8,7 @@ from scipy.spatial import KDTree
 import time
 
 from PolicyModification.filter_system import FilteredPolicy, fit_filter
-from Policies.scp_mpc import SCPsolve, LinearOLsolve, vis_open_loop, run_with_timeout
+from Policies.scp_mpc import SCPsolve, LinearOLsolve, run_with_timeout
 from BasicTools.experiment_info import ExperimentGenerator
 from WarningSystem.CP_alerter import CPAlertSystem
 from Conformal.lrt_cp import compute_poly
@@ -305,8 +305,8 @@ class BackupSCP(FilteredPolicy):
     
             # safe_set = self.fallback_rollouts.trajs[0].safe_set
             # ax = safe_set.plot()
-            # track_results = vis_open_loop(x0, self.tracking_policy, targets=targets, ax=ax, colors='b')
-            # orig_results = vis_open_loop(x0, self.mpc_solver, targets=None, ax=ax, colors='r')
+            # track_results = vis.vis_open_loop(x0, self.tracking_policy, targets=targets, ax=ax, colors='b')
+            # orig_results = vis.vis_open_loop(x0, self.mpc_solver, targets=None, ax=ax, colors='r')
             # ax.set_title(f'num_fill = {num_fill}')
             # plt.show()
 

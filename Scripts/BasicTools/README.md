@@ -41,5 +41,8 @@ Provides basic functionalities for plotting drone trajectories and SUS region vi
 ## safe_set
 General class for determining whether a state is safe (with position, speed, cbf special cases)
 
+## torch_drone
+Pytorch implementation of Drone system class (for use with CEM sampling-based optimization)
+
 ## vision_helpers
 Functions for working with image data, including human labeling of videos and point cloud visualization

@@ -5,8 +5,7 @@ import numpy as np
 
 class FFReLUNet(nn.Module):
     """
-    Implements a feed forward neural network that uses
-    ReLU activations for all hidden layers with no activation on the output layer.
+    Implements a feed forward neural network.
     """
 
     def __init__(self, shape, stoch=True, nonlinearity=nn.ReLU(inplace=True), log_var=True, add_sigmoid=False, normalize=False):
@@ -50,7 +49,10 @@ class FFReLUNet(nn.Module):
             torch.Tensor: Output of network. [batch, self.shape[-1]]
         """
         outputs = self.seq(x)
-        means = outputs[:, :self.output_dim]
+        if len(outputs.shape) == 2:
+            means = outputs[:, :self.output_dim]
+        else:
+            means = outputs[:self.output_dim]
         if self.stoch:
             if self.log_var:
                 variances = torch.exp(outputs[:, self.output_dim:])
@@ -62,6 +64,40 @@ class FFReLUNet(nn.Module):
                 means = torch.nn.functional.normalize(means)
             return means
 
+class weighted_MSELoss(nn.Module):
+    def __init__(self, pos_weight=None, device=None):
+        super().__init__()
+        if pos_weight is not None:
+            self.pos_weight = pos_weight
+        else:
+            self.pos_weight = 1
+        if device is None:
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")            
+        else:
+            self.device = device
+
+    def forward(self, inputs, targets):
+        scale = 100
+        weights = scale * torch.ones(targets.shape, dtype=inputs.dtype, device=self.device)
+        weights[targets == 1] = scale * self.pos_weight
+        # print('targets', targets)
+        # print('weights', weights)
+        error = (inputs - targets)**2 * weights
+        return torch.mean(error)
+
+def choose_loss(weight, loss):
+    if loss == 'BCE':
+        loss_fn = nn.BCEWithLogitsLoss(pos_weight=weight)
+    elif loss == 'MSE':
+        if weight is not None:
+            loss_fn = weighted_MSELoss(pos_weight=weight)
+        else:
+            loss_fn = nn.MSELoss()
+    else:
+        raise Exception('loss must be either BCE or MSE')
+
+    return loss_fn
+    
 def one_epoch(dataloader, model, loss_fn, optimizer=None, train=True, verbose=True, device=None):
     '''Perform one epoch of training or one evaluation over the dataset.'''
     if device is None:

@@ -34,22 +34,33 @@ class ShellSampler(Sampler):
         return draws
     
 class RingSampler(Sampler):
-    def __init__(self, center, rad_low, rad_high, v_high, z_off_low, z_off_high):
+    def __init__(self, center, rad_low, rad_high, v_high, z_off_low, z_off_high, angle_range=(-np.pi,np.pi)):
         self.center = center
         self.rad_low = rad_low
         self.rad_high = rad_high
-        # self.v_low = v_low
         self.v_high = v_high
         self.z_off_low = z_off_low
         self.z_off_high = z_off_high
+        self.angle_range = angle_range
 
     def sample(self, num_draws):
         '''Sample position uniformly on x,y ring (torus) and speed uniformly within bounds.'''
-        draws = []    
+        draws = []
 
-        radii = np.random.uniform(self.rad_low, self.rad_high)
-        
-        xy_samples = radii * geom.gen_unit_vectors(num_draws, 2) # num_drawsx2
+        radii = np.random.uniform(self.rad_low, self.rad_high, size=num_draws)
+
+        count = 0
+        unit_vecs = []
+        while count < num_draws:
+            vec = geom.gen_unit_vectors(1, 2).squeeze()
+            # Check if within angle range
+            angle = np.arctan2(vec[1], vec[0])
+            if (angle >= self.angle_range[0] and angle <= self.angle_range[1]):
+                unit_vecs.append(vec)
+                count += 1
+        unit_vecs = np.array(unit_vecs) # num_draws x 2
+
+        xy_samples = radii[:,None] * unit_vecs
         
         z_samples = np.random.uniform(self.z_off_low, self.z_off_high, ((num_draws,1)))
         

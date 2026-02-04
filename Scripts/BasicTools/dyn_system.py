@@ -152,6 +152,9 @@ if __name__ == '__main__':
     sat_lim_ub = np.array([2*m*9.81,3,3,3])
     system = Drone(dt, Q, sat_lim_lb, sat_lim_ub)
 
+    seed = 0
+    np.random.seed(seed)
+
     x0 = np.random.rand(9)
     u0 = np.random.rand(4)
 

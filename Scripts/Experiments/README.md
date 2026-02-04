@@ -1,11 +1,11 @@
 # Experiments
 Contains scripts for generating the experimental results and figures
 
-## backup_demo
-Generates example results for position obstacles using the modified policy with backup safety mode
-
 ## backup_demo_nerf
 Generates example simulation results for Gaussian splat (nerf) navigation and saves policy for hardware testing
+
+## backup_demo
+Generates example results for position obstacles using the modified policy with backup safety mode
 
 ## backup_systematic
 Generates systematic results for comparing the backup safety mode to naive baseline for policy modification
