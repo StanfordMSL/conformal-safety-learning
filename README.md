@@ -24,7 +24,7 @@ Note: the following procedure was tested using a WSL2 linux environment on a com
     c. Under the line "output_dir: !!python/object/apply:pathlib.PosixPath", similarly modify with the absolute path to data/nerf_data/outputs
 
 ### Download data
-    a. To recreate experimental results, download zipped data at https://drive.google.com/file/d/1dkT01Ju7w3qwdN1J5fRX2183YipLuoiM/view?usp=sharing
+    a. To recreate experimental results, download zipped data at https://drive.google.com/file/d/1L6bt25dX_WwLsGiyF1uM3ERrbtyQA4Tw/view?usp=sharing
     b. Extract the data and place it at conformal-safety-learning/data
 
 ## Scripts Organization
@@ -34,7 +34,7 @@ Note: the following procedure was tested using a WSL2 linux environment on a com
     d. Policies: Contains scripts for control of drone
     e. PolicyModification: Contains scripts for policy modification approaches
     f. Transformers: Contains scripts for different representation learning approaches
-    g. Warning System: Contains scripts for warning system functions and subdirectory for baselines
+    g. WarningSystem: Contains scripts for warning system functions and subdirectory for baselines
 
 ## Example Use
 ### Note: navigate to conformal-safety-learning/Scripts before running
